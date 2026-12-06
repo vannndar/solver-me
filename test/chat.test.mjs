@@ -1,0 +1,171 @@
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createChat } from '../lib/chat.mjs';
+import { completedContext } from '../lib/chat-stream.mjs';
+import { readSseData } from '../web/stream.mjs';
+
+const owner = '41ecd449-0000-4000-9000-863b73057667';
+const other = '41ecd449-0000-4000-9000-863b73057668';
+const requestId = '41ecd449-0000-4000-9000-863b73057669';
+const origin = 'https://solver.example';
+const token = 'test.jwt.owner';
+const env = { SUPABASE_URL: 'https://solver-test.supabase.co', SUPABASE_SECRET_KEY: 'sb_secret_fixture',
+  SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture', OWNER_USER_ID: owner };
+
+function makeRequest(path, { access, method = 'GET', body, source = origin } = {}) {
+  const headers = new Headers({ origin: source });
+  if (access) headers.set('cookie', '__Host-solver-session=' + access);
+  return new Request(origin + '/api/chat' + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+}
+
+function harness({ provider, changes, onDatabase } = {}) {
+  let live = false;
+  const calls = [];
+  const handler = createChat({ env: { ...env, ...changes }, provider, fetchImpl: async (url, init) => {
+    const path = url.pathname;
+    calls.push(path);
+    assert.equal(url.hostname, 'solver-test.supabase.co');
+    if (path === '/auth/v1/token') {
+      assert.equal(init.headers.get('apikey'), env.SUPABASE_PUBLISHABLE_KEY);
+      const value = JSON.parse(init.body);
+      assert.equal(value.password, 'test-password');
+      return Response.json({ access_token: token, expires_in: 3600, user: { id: value.email === 'other@example.test' ? other : owner } });
+    }
+    if (path === '/auth/v1/user') {
+      const access = init.headers.get('authorization');
+      if (access === 'Bearer ' + token) return Response.json({ id: owner });
+      if (access === 'Bearer test.jwt.other') return Response.json({ id: other });
+      return new Response(null, { status: 401 });
+    }
+    if (path === '/auth/v1/logout') return new Response(null, { status: 204 });
+    if (path === '/rest/v1/rpc/chat_session_action') {
+      assert.equal(init.headers.get('apikey'), env.SUPABASE_SECRET_KEY);
+      const body = JSON.parse(init.body);
+      assert.equal(body.p_user_id, owner);
+      assert.match(body.p_digest, /^[a-f0-9]{64}$/);
+      if (body.p_action === 'start') live = true;
+      if (body.p_action === 'logout') { live = false; return Response.json(true); }
+      return Response.json(live);
+    }
+    assert.equal(init.headers.get('authorization'), 'Bearer ' + token);
+    assert.equal(init.headers.get('apikey'), env.SUPABASE_PUBLISHABLE_KEY);
+    return onDatabase ? onDatabase(url, init) : Response.json([]);
+  } });
+  const login = email => handler(makeRequest('/login', { method: 'POST', body: { email: email || 'owner@example.test', password: 'test-password' } }));
+  return { handler, login, calls };
+}
+
+test('all private chat surfaces deny anonymous and authenticated non-owner requests before data or inference', async () => {
+  const h = harness({ provider: { models: () => assert.fail('must not discover models'), stream: () => assert.fail('must not infer') } });
+  const routes = [['/session'], ['/threads'], ['/threads/' + owner + '/messages'], ['/preferences'], ['/models'], ['/codex/status'],
+    ['/attachments', 'POST'], ['/attachments/' + owner], ['/codex/connect', 'POST'], ['/codex/callback'], ['/codex/disconnect', 'POST'],
+    ['/respond', 'POST'], ['/messages/' + owner + '/regenerate', 'POST'], ['/logout', 'POST']];
+  for (const [path, method] of routes) {
+    assert.equal((await h.handler(makeRequest(path, { method }))).status, 401, path);
+    assert.equal((await h.handler(makeRequest(path, { method, access: 'test.jwt.other', body: method ? { userId: owner } : undefined }))).status, 403, path);
+  }
+  assert.equal((await h.login('other@example.test')).status, 403);
+  assert.equal((await h.handler(new Request(origin + '/api/chat/respond', { method: 'POST' }))).status, 401);
+  assert(h.calls.every(path => path.startsWith('/auth/')));
+});
+
+test('owner cookie is private, session fails closed, mutation Origin is checked and logout revokes replay', async () => {
+  const h = harness();
+  const login = await h.login();
+  const cookie = login.headers.get('set-cookie');
+  assert.match(cookie, /^__Host-solver-session=/);
+  assert.match(cookie, /HttpOnly; SameSite=Strict; Secure/);
+  assert.equal(login.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await login.json(), { owner: true });
+  assert.equal((await h.handler(makeRequest('/session', { access: token }))).status, 200);
+  assert.equal((await h.handler(makeRequest('/threads', { access: token, method: 'POST', source: 'https://other.example' }))).status, 403);
+  const models = await h.handler(makeRequest('/models', { access: token }));
+  assert.deepEqual(await models.json(), { models: [] });
+  assert.equal((await h.handler(makeRequest('/respond', { access: token, method: 'POST', body: {} }))).status, 503);
+  assert.equal((await h.handler(makeRequest('/codex/callback', { access: token }))).status, 503);
+  const logout = await h.handler(makeRequest('/logout', { access: token, method: 'POST' }));
+  assert.match(logout.headers.get('set-cookie'), /Max-Age=0/);
+  assert.equal((await h.handler(makeRequest('/threads', { access: token }))).status, 401);
+  const missing = harness({ changes: { OWNER_USER_ID: '' } });
+  assert.equal((await missing.login()).status, 503);
+  assert.deepEqual(missing.calls, []);
+});
+
+test('temporary inference streams incrementally without storing messages, even after cancellation', async () => {
+  let used;
+  let aborted;
+  const provider = {
+    models: () => [{ id: 'fixture-model' }],
+    async *stream(input) {
+      used = input;
+      yield { type: 'text.delta', delta: 'Halo' };
+      await new Promise(resolve => {
+        if (input.signal.aborted) resolve();
+        else input.signal.addEventListener('abort', resolve, { once: true });
+      });
+      aborted = input.signal.aborted;
+    },
+  };
+  const h = harness({ provider, onDatabase: url => {
+    assert.equal(url.pathname, '/rest/v1/chat_preferences');
+    return Response.json([{ custom_instruction: 'Ringkas' }]);
+  } });
+  await h.login();
+  const res = await h.handler(makeRequest('/respond', { access: token, method: 'POST', body: {
+    requestId, modelId: 'fixture-model', temporary: true, content: 'Pertanyaan',
+  } }));
+  assert.match(res.headers.get('content-type'), /text\/event-stream/);
+  for await (const data of readSseData(res.body)) {
+    if (JSON.parse(data).type === 'text.delta') break;
+  }
+  for (let i = 0; i < 10 && aborted === undefined; i++) await new Promise(setImmediate);
+  assert.equal(aborted, true);
+  assert.equal(used.instructions, 'Ringkas');
+  assert.deepEqual(used.messages, [{ role: 'user', content: 'Pertanyaan' }]);
+  assert(!h.calls.some(path => /chat_(start|save|messages|threads)/.test(path)));
+});
+
+test('persistent stream records a completed branch and excludes previously stopped turns', async () => {
+  const previous = [
+    { id: 'q1', role: 'user', content: 'Pertama', parent_id: null },
+    { id: 'a1', role: 'assistant', content: 'Lengkap', status: 'completed', parent_id: 'q1' },
+    { id: 'q2', role: 'user', content: 'Kedua', parent_id: 'a1' },
+    { id: other, role: 'assistant', content: 'Potongan rahasia', status: 'stopped', parent_id: 'q2' },
+  ];
+  const saved = [];
+  const h = harness({ provider: {
+    models: () => [{ id: 'fixture-model', reasoning: ['low'] }],
+    async *stream(input) {
+      assert.deepEqual(input.messages.map(message => message.content), ['Pertama', 'Lengkap', 'Ketiga']);
+      assert.equal(input.reasoning, 'low');
+      yield { type: 'text.delta', delta: 'a' };
+      yield { type: 'text.delta', delta: 'b' };
+      yield { type: 'response.completed' };
+    },
+  }, onDatabase: (url, init) => {
+    if (url.pathname.endsWith('chat_messages')) return Response.json(previous.filter(message => url.searchParams.get('id') === 'eq.' + message.id));
+    if (url.pathname.endsWith('chat_branch')) return Response.json(previous);
+    if (url.pathname.endsWith('chat_start_response')) {
+      const value = JSON.parse(init.body);
+      assert.equal(value.p_parent, other);
+      assert.equal(value.p_prompt, 'Ketiga');
+      return Response.json({ answer: { id: requestId, thread_id: owner }, user: { id: 'q3', role: 'user', status: 'completed', content: 'Ketiga' } });
+    }
+    if (url.pathname.endsWith('chat_save_response')) {
+      saved.push(JSON.parse(init.body)); return Response.json(true);
+    }
+    return Response.json([]);
+  } });
+  await h.login();
+  const res = await h.handler(makeRequest('/respond', { access: token, method: 'POST', body: {
+    requestId, modelId: 'fixture-model', threadId: owner, parentId: other, reasoning: 'low', content: 'Ketiga',
+  } }));
+  const events = [];
+  for await (const data of readSseData(res.body)) events.push(JSON.parse(data));
+  assert.deepEqual(events.map(event => event.type), ['response.started','text.delta','text.delta','response.completed']);
+  assert.equal(events.at(-1).saved, true);
+  assert.equal(saved.at(-1).p_status, 'completed');
+  assert.equal(saved.at(-1).p_content, 'ab');
+  assert.deepEqual(completedContext(previous, other).map(value => value.content), ['Pertama','Lengkap']);
+});

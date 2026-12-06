@@ -3,7 +3,8 @@
 client.env
 deployment.json
 test/
-scripts/
+scripts/*
+!scripts/build-web.mjs
 README.md
 node_modules/
 clipboard/

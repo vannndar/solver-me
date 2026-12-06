@@ -131,15 +131,14 @@ test('legacy room links preserve the fragment and move to /paste without server 
   assert.equal(target,'/paste#r=abcdefghijklmnopqrstuv');
 });
 
-test('routing separates pages, serves worker modules, and preserves relay authentication', async () => {
-  const calls=[];
-  const app=createApplication({relay:async request=>{calls.push(new URL(request.url).pathname);return new Response('relay',{status:401});},paste:async()=>Response.json({notes:[]})});
+test('routing separates public tools and private chat and serves worker modules', async () => {
+  const app=createApplication();
   const home=await app(new Request('https://solver.example/'));
   assert.match(await home.text(),/id="board"/); assert.match(home.headers.get('content-security-policy'),/worker-src 'self'/);
-  for (const path of ['/paste','/chat','/paste/','/chat/']) assert.match(await (await app(new Request(`https://solver.example${path}`))).text(),/id="pastePanel"/);
+  for (const path of ['/paste','/paste/']) assert.match(await (await app(new Request(`https://solver.example${path}`))).text(),/id="pastePanel"/);
+  for (const path of ['/chat','/chat/']) assert.match(await (await app(new Request(`https://solver.example${path}`))).text(),/id="chatGate"/);
   for (const path of ['/solver.mjs','/solver-core.mjs','/solver-image.mjs','/solver-worker.mjs','/grid-paint.mjs']) assert.equal((await app(new Request(`https://solver.example${path}`))).status,200);
-  assert.equal((await app(new Request('https://solver.example/v1/models'))).status,401);
-  assert.deepEqual(calls,['/v1/models']);
+  assert.equal((await app(new Request('https://solver.example/v1/models'))).status,404);
   assert.equal((await app(new Request('https://solver.example/chat',{method:'POST'}))).status,405);
 });
 

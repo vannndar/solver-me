@@ -11,6 +11,7 @@ if (location.pathname === '/' && /^(?:\d{6}|[A-Za-z0-9_-]{22})$/.test(oldRoom ||
 
 function boot() {
   const $ = id => document.getElementById(id);
+  const assets = document.documentElement.dataset.assets || '';
   const blank = () => Array.from({ length: 5 }, () => Array(5).fill(0));
   const masks = Array(8).fill(0);
   let board = [...masks], pieces = [blank(), blank(), blank()], uncertain = [];
@@ -278,7 +279,7 @@ function boot() {
     if (typeof Worker === 'undefined') { notice('solveNotice', 'Browser ini belum mendukung pencarian lokal.', true); return; }
     const comboRemaining = Number($('comboChance').value);
     try {
-      const current = new Worker('/solver-worker.mjs', { type: 'module' });
+      const current = new Worker(assets + '/solver-worker.mjs', { type: 'module' });
       worker = current;
       current.onmessage = ({ data }) => {
         if (worker !== current) return;
@@ -403,7 +404,7 @@ function boot() {
         const context = canvas.getContext('2d', { willReadFrequently: true });
         context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         imagePixels = context.getImageData(0, 0, canvas.width, canvas.height);
-        const pending = new Worker('/solver-image-worker.mjs', { type: 'module' });
+        const pending = new Worker(assets + '/solver-image-worker.mjs', { type: 'module' });
         imageWorker = pending;
         const fail = message => {
           if (generation !== imageGeneration || imageWorker !== pending) return;
