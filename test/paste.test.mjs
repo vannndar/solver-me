@@ -127,3 +127,45 @@ test('switching rooms clears authorized drafts and rejects late responses from t
     window.close();
   }
 });
+
+test('a connected laptop can generate a six-digit code and hides it once used', async () => {
+  const html = readFileSync(new URL('../web/paste.html', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../web/paste.mjs', import.meta.url), 'utf8');
+  const dom = new JSDOM(html, { url: origin + '/paste', runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom, get = id => window.document.getElementById(id);
+  const code = '012345';
+  window.TextEncoder = TextEncoder;
+  window.Headers = Headers;
+  window.AbortController = AbortController;
+  window.AbortSignal = AbortSignal;
+  window.sessionStorage.setItem('solver-paste-room', JSON.stringify({ roomId: room, capability, owner: false,
+    joinedCode: '012000', expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+  window.fetch = async (path, init) => {
+    if (path.endsWith('/new-code')) {
+      assert.equal(init.headers.get('x-paste-capability'), capability);
+      return Response.json({ pairingCode: code, pairingExpiresAt: new Date(Date.now() + 30_000).toISOString() });
+    }
+    if (init.headers.has('x-paste-pair-code')) {
+      assert.equal(init.headers.get('x-paste-pair-code'), code);
+      return new Response(null, { status: 304, headers: { 'x-paste-code-active': '0' } });
+    }
+    return Response.json({ notes: [] });
+  };
+  try {
+    window.eval(source);
+    assert.equal(get('newPairingCode').hidden, false);
+    assert.equal(get('copyCode').hidden, true);
+    get('newPairingCode').click();
+    await new Promise(setImmediate);
+    assert.equal(get('copyCode').hidden, false);
+    assert.equal(get('pairingCode').textContent, code);
+    get('refreshPaste').click();
+    await new Promise(setImmediate);
+    assert.equal(get('copyCode').hidden, true);
+    assert.equal(get('newPairingCode').textContent, 'Get 6-digit code');
+    assert.equal(JSON.parse(window.sessionStorage.getItem('solver-paste-room')).pairingCode, undefined);
+  } finally {
+    window.dispatchEvent(new window.Event('pagehide'));
+    window.close();
+  }
+});

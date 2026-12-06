@@ -36,16 +36,18 @@ function rememberRoom() {
   } catch { /* The live room still works without session storage. */ }
 }
 
+function usableRoomCode() {
+  return /^\d{6}$/.test(room?.pairingCode) && Date.parse(room.pairingExpiresAt) > Date.now() ? room.pairingCode : '';
+}
+
 function renderRoomCode() {
-  const code = room?.owner && Date.parse(room.pairingExpiresAt) > Date.now() ? room.pairingCode : null;
-  const label = $('copyCode');
-  $('roomName').textContent = code || room?.joinedCode ? 'Room code' : 'Room';
-  $('pairingCode').textContent = code || room?.joinedCode || 'Connected';
-  label.disabled = !code;
-  if (code) label.setAttribute('aria-label', 'Copy room code ' + code);
-  else if (room?.joinedCode) label.setAttribute('aria-label', 'Joined with code ' + room.joinedCode + ', already used');
-  else label.removeAttribute('aria-label');
-  $('newPairingCode').hidden = !room?.owner;
+  const code = usableRoomCode();
+  $('copyCode').hidden = !code;
+  $('pairingCode').textContent = code;
+  if (code) $('copyCode').setAttribute('aria-label', 'Copy room code ' + code.split('').join(' '));
+  $('pairingHint').hidden = !code;
+  $('newPairingCode').textContent = code ? 'New code' : 'Get 6-digit code';
+  $('newPairingCode').className = code ? 'quiet' : 'share-button';
 }
 
 function setRoom(next) {
@@ -53,6 +55,7 @@ function setRoom(next) {
   scope = new AbortController();
   clearTimeout(timer);
   room = next;
+  $('newPairingCode').disabled = false;
   polling = null; sending = null; pollFailures = 0;
   notes = []; cursor = null; etag = ''; mutationId = null;
   $('pasteForm').reset();
@@ -89,7 +92,7 @@ async function enter(path, body) {
     const { payload } = await api(path, { method: 'POST', body, membership: null,
       signal: AbortSignal.any([current.signal, AbortSignal.timeout(15_000)]) });
     if (current.signal.aborted) return;
-    setRoom(path === '/pair' ? { ...payload, joinedCode: body.code } : payload);
+    setRoom(payload);
     notice();
     $('pasteInput').focus();
   } catch (error) {
@@ -152,7 +155,8 @@ $('shareRoomButton').addEventListener('click', () => {
 });
 $('shareDialog').addEventListener('close', () => { if (room?.owner) $('shareRoomButton').focus(); });
 $('copyCode').addEventListener('click', () => {
-  if (room?.pairingCode && Date.parse(room.pairingExpiresAt) > Date.now()) copy(room.pairingCode);
+  const code = usableRoomCode();
+  if (code) copy(code);
   else renderRoomCode();
 });
 $('copyRoomLink').addEventListener('click', () => copy($('shareLinkField').value, () => $('shareLinkField').select(), 'shareStatus'));
@@ -165,9 +169,9 @@ $('newPairingCode').addEventListener('click', async () => {
     Object.assign(room, payload);
     rememberRoom();
     renderRoomCode();
-    notice('New code is ready. One use, valid for five minutes.');
+    notice();
   } catch (error) { if (current === scope) notice(error.message, true); }
-  finally { $('newPairingCode').disabled = false; }
+  finally { if (current === scope) $('newPairingCode').disabled = false; }
 });
 async function issueRoomLink() {
   const current = scope;
@@ -336,10 +340,18 @@ async function poll() {
   const context = scope;
   let expired = false;
   polling = controller;
+  const code = usableRoomCode();
+  const headers = new Headers();
+  if (etag) headers.set('if-none-match', etag);
+  if (code) headers.set('x-paste-pair-code', code);
   try {
     const { payload, res } = await api('', { signal: AbortSignal.any([context.signal, controller.signal, AbortSignal.timeout(12_000)]),
-      headers: etag ? { 'if-none-match': etag } : undefined });
+      headers });
     if (context !== scope || controller.signal.aborted) return;
+    if (code && room.pairingCode === code && res.headers.get('x-paste-code-active') === '0') {
+      delete room.pairingCode; delete room.pairingExpiresAt;
+      rememberRoom();
+    }
     if (payload) {
       notes = payload.notes || [];
       cursor = payload.nextCursor;
@@ -361,8 +373,11 @@ async function poll() {
     if (error.status === 404) {
       expired = true;
       $('pasteSyncStatus').textContent = 'Access ended. Leave to rejoin.';
+      delete room.pairingCode; delete room.pairingExpiresAt;
+      rememberRoom();
+      renderRoomCode();
+      $('newPairingCode').disabled = true;
       notes = []; cursor = null; renderNotes();
-      return;
       return;
     }
     pollFailures++;
