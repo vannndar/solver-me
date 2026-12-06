@@ -1,5 +1,5 @@
-﻿{
-  "name": "9router-vercel-relay",
+{
+  "name": "solver-me",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -7,16 +7,25 @@
     "node": "24.x"
   },
   "scripts": {
-    "dev": "node --env-file=.env.local scripts/dev.mjs",
+    "build": "node scripts/build-web.mjs",
+    "predev": "npm run build",
+    "dev": "node --env-file-if-exists=.env.local scripts/dev.mjs",
     "test": "node --test \"test/*.test.mjs\"",
-    "smoke": "node --env-file=.env.local scripts/smoke.mjs",
-    "check:chat": "node --env-file=.env.local scripts/check-chat.mjs",
-    "check:paste": "node scripts/check-paste.mjs",
-    "check:paste-ui": "node scripts/check-paste-ui.mjs",
-    "check:supabase-sql": "node scripts/check-supabase-sql.mjs",
-    "deploy": "vercel deploy --prod"
+    "smoke": "node scripts/smoke.mjs",
+    "check:chat": "node --test test/chat.test.mjs test/web.test.mjs",
+    "check:paste": "node --test \"test/paste*.test.mjs\"",
+    "check:paste-ui": "node --test --test-name-pattern=\"switching rooms\" test/paste.test.mjs",
+    "check:supabase-sql": "node scripts/check-supabase-sql.mjs"
   },
   "devDependencies": {
+    "esbuild": "0.28.2",
     "jsdom": "^30.1.3"
+  },
+  "dependencies": {
+    "dompurify": "3.5.1",
+    "highlight.js": "11.12.0",
+    "katex": "0.19.1",
+    "marked": "18.4.0",
+    "qrcode-generator": "2.0.4"
   }
 }

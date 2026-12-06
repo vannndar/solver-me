@@ -21,4 +21,4 @@ http.createServer(async (req, res) => {
     if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
     if (!res.destroyed) res.end('{"error":{"message":"Request failed."}}');
   }
-}).listen(port, '127.0.0.1', () => console.log(`Relay listening at http://127.0.0.1:${port}`));
+}).listen(port, '127.0.0.1', () => console.log(`Solver.me listening at http://127.0.0.1:${port}`));

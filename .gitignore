@@ -1,4 +1,6 @@
 node_modules/
+public/vendor/
+public/static/
 .vercel/
 .env*
 !.env.example
@@ -14,3 +16,4 @@ supabase/.temp/
 .vercel
 .env*
 supabase/setup-status.json
+!.env.example

@@ -1,279 +1,546 @@
+
 import { readSseData } from './stream.mjs';
 
-const $ = (id) => document.getElementById(id);
-const dialog = $('connectionDialog');
-const tokenInput = $('tokenInput');
-const input = $('promptInput');
-const modelSelect = $('modelSelect');
-const messages = $('messages');
-const history = [];
-let token = '';
-let activeRequest = null;
+const $ = id => document.getElementById(id);
+const compact = matchMedia('(max-width: 700px)');
+const statuses = { pending: 'Menunggu', streaming: 'Menjawab…', partial: 'Jawaban sebagian',
+  failed: 'Belum selesai', stopped: 'Dihentikan' };
+let signedIn = false, workspaceVersion = 0, historyRequest = 0;
+let thread, messages = [], activeLeaf, models = [], preferences = {}, connected = false;
+let temporary = false, transient = [], historyOpen = !compact.matches, running, editing, historyPage = 0;
+let messagePage = 0, olderMessages = false;
+let renderModule, searchTimer;
 
-function showNotice(message = '') {
-  $('notice').textContent = message;
-  $('notice').hidden = !message;
+function status(id, message = '', error = false) {
+  $(id).textContent = message;
+  $(id).hidden = !message;
+  $(id).classList.toggle('error', error);
 }
 
-function setBusy(busy) {
-  $('sendButton').hidden = busy;
-  $('stopButton').hidden = !busy;
-  $('sendButton').disabled = !token || !input.value.trim();
-  modelSelect.disabled = busy || !token;
-}
-
-function resetConversation() {
-  const running = activeRequest;
-  activeRequest = null;
-  running?.abort();
-  history.length = 0;
-  messages.replaceChildren();
-  messages.hidden = true;
-  $('welcome').hidden = false;
-  input.value = '';
-  input.style.height = '';
-  showNotice();
-  setBusy(false);
-}
-
-function disconnect() {
-  token = '';
-  tokenInput.value = '';
-  resetConversation();
-  input.disabled = true;
-  modelSelect.replaceChildren(new Option('Belum terhubung', ''));
-  $('modelDot').classList.remove('connected');
-  $('newChatButton').disabled = true;
-  $('disconnectButton').hidden = true;
-  $('chatConnectButton').hidden = false;
-}
-
-function openConnection() {
-  $('connectionError').hidden = true;
-  tokenInput.value = '';
-  tokenInput.type = 'password';
-  $('revealButton').textContent = 'Lihat';
-  if (!dialog.open) dialog.showModal();
-  tokenInput.focus();
-}
-
-$('settingsButton').addEventListener('click', openConnection);
-$('chatConnectButton').addEventListener('click', openConnection);
-document.addEventListener('relay:show-chat', () => { if (!token) openConnection(); });
-$('closeDialogButton').addEventListener('click', () => dialog.close());
-$('revealButton').addEventListener('click', () => {
-  const showing = tokenInput.type === 'password';
-  tokenInput.type = showing ? 'text' : 'password';
-  $('revealButton').textContent = showing ? 'Sembunyi' : 'Lihat';
-  $('revealButton').setAttribute('aria-label', showing ? 'Sembunyikan token' : 'Tampilkan token');
-});
-$('disconnectButton').addEventListener('click', disconnect);
-$('newChatButton').addEventListener('click', () => { resetConversation(); input.focus(); });
-
-$('connectionForm').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const proposedToken = tokenInput.value.trim();
-  if (!proposedToken) return;
-  const button = $('connectButton');
-  button.disabled = true;
-  button.textContent = 'Menghubungkan…';
-  $('connectionError').hidden = true;
-  try {
-    const response = await fetch('/v1/models', { headers: { authorization: `Bearer ${proposedToken}` },
-      cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(20_000) });
-    if (response.status === 401) throw new Error('Token belum cocok. Periksa API key relay yang kamu masukkan.');
-    if (!response.ok) throw new Error('Relay belum bisa terhubung ke daftar model. Coba lagi sebentar.');
-    const payload = await response.json();
-    const models = payload.data?.filter((model) => typeof model.id === 'string');
-    if (!models?.length) throw new Error('Belum ada model yang tersedia di 9Router.');
-    const selected = modelSelect.value;
-    models.sort((a, b) => a.id.localeCompare(b.id));
-    token = proposedToken;
-    tokenInput.value = '';
-    modelSelect.replaceChildren(...models.map((model) => new Option(model.id, model.id)));
-    modelSelect.value = models.some((model) => model.id === selected) ? selected :
-      models.some((model) => model.id === 'simple-setting-and-looking') ? 'simple-setting-and-looking' : models[0].id;
-    $('modelDot').classList.add('connected');
-    $('newChatButton').disabled = false;
-    $('disconnectButton').hidden = false;
-    $('chatConnectButton').hidden = true;
-    input.disabled = false;
-    setBusy(Boolean(activeRequest));
-    dialog.close();
-    input.focus();
-  } catch (error) {
-    $('connectionError').textContent = error.name === 'TimeoutError' ? 'Koneksi terlalu lama. Coba hubungkan lagi.' : error.message;
-    $('connectionError').hidden = false;
-  } finally {
-    button.disabled = false;
-    button.textContent = 'Hubungkan';
-  }
-});
-
-for (const suggestion of document.querySelectorAll('.suggestion')) {
-  suggestion.addEventListener('click', () => {
-    if (!token) { openConnection(); return; }
-    input.value = suggestion.dataset.prompt.replaceAll('\\n', '\n');
-    input.dispatchEvent(new Event('input'));
-    input.focus();
+async function api(path, { method = 'GET', body, signal } = {}) {
+  const result = await fetch('/api/chat' + path, {
+    method, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin', cache: 'no-store',
+    headers: body === undefined ? undefined : { 'content-type': 'application/json' }, signal,
   });
+  if (!result.ok) {
+    const payload = await result.json().catch(() => null);
+    if (signedIn && [401,403].includes(result.status)) lock('Sesi berakhir. Masuk kembali.');
+    throw Object.assign(new Error(payload?.error?.message || 'Permintaan belum berhasil.'), { status: result.status });
+  }
+  return result.status === 204 ? null : result.json();
 }
 
-input.addEventListener('input', () => {
-  input.style.height = 'auto';
-  input.style.height = `${Math.min(input.scrollHeight, 180)}px`;
-  $('sendButton').disabled = !token || !input.value.trim();
+function lock(message = '') {
+  running?.controller.abort();
+  running = null; signedIn = false;
+  workspaceVersion++; historyRequest++;
+  thread = undefined; messages = []; transient = []; activeLeaf = undefined;
+  temporary = false; preferences = {}; models = []; editing = null; connected = false;
+  for (const id of ['preferencesDialog','renameDialog']) if ($(id).open) $(id).close();
+  for (const id of ['messages','threadList','branches','chatModel','defaultModel','chatReasoning']) $(id).replaceChildren();
+  for (const id of ['chatPassword','chatEmail','chatPrompt','instructions','newTitle','chatSearch','threadTitle','connectionStatus']) {
+    if ('value' in $(id)) $(id).value = ''; else $(id).textContent = '';
+  }
+  status('chatStatus');
+  $('chatWorkspace').hidden = true; $('chatGate').hidden = false;
+  status('loginStatus', message, !!message);
+}
+
+function dialogFocus(id, button) { $(id).addEventListener('close', () => { if (signedIn) $(button).focus(); }); }
+dialogFocus('preferencesDialog', 'openPreferences');
+dialogFocus('renameDialog', 'renameThread');
+
+function setHistory(open) {
+  historyOpen = open;
+  $('chatHistory').hidden = !open;
+  $('chatWorkspace').classList.toggle('history-closed', !open);
+  $('historyToggle').setAttribute('aria-expanded', String(open));
+  const modal = open && compact.matches;
+  if ('inert' in $('chatContent')) $('chatContent').inert = modal;
+  if (modal) {
+    $('chatHistory').setAttribute('role', 'dialog');
+    $('chatHistory').setAttribute('aria-modal', 'true');
+  } else {
+    $('chatHistory').removeAttribute('role');
+    $('chatHistory').removeAttribute('aria-modal');
+  }
+}
+function closeHistory(restoreFocus = true) {
+  setHistory(false);
+  if (restoreFocus) $('historyToggle').focus();
+}
+$('historyToggle').addEventListener('click', () => {
+  if (historyOpen) closeHistory();
+  else { setHistory(true); $('newThread').focus(); }
 });
-input.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+$('closeHistory').addEventListener('click', () => closeHistory());
+$('chatHistory').addEventListener('keydown', event => {
+  if (event.key === 'Escape') closeHistory();
+  if (event.key !== 'Tab' || !compact.matches) return;
+  const focusable = [...$('chatHistory').querySelectorAll('button:not([disabled]), input')].filter(control => control.getClientRects().length);
+  const edge = event.shiftKey ? focusable[0] : focusable.at(-1);
+  if (event.target === edge) {
     event.preventDefault();
-    if (!activeRequest && input.value.trim()) $('chatForm').requestSubmit();
+    (event.shiftKey ? focusable.at(-1) : focusable[0]).focus();
   }
 });
-$('stopButton').addEventListener('click', () => activeRequest?.abort());
+compact.addEventListener('change', () => setHistory(!compact.matches));
 
-function appendInline(parent, text) {
-  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
-  for (const part of parts) {
-    if (part.startsWith('`') && part.endsWith('`')) {
-      const code = document.createElement('code'); code.textContent = part.slice(1, -1); parent.append(code);
-    } else if (part.startsWith('**') && part.endsWith('**')) {
-      const strong = document.createElement('strong'); strong.textContent = part.slice(2, -2); parent.append(strong);
-    } else parent.append(document.createTextNode(part));
+function resetSelection() {
+  running?.controller.abort();
+  running = null; editing = null;
+  workspaceVersion++;
+  $('chatPrompt').value = '';
+  status('chatStatus');
+}
+
+function sizeAwareModel() {
+  const selected = models.find(model => model.id === $('chatModel').value);
+  const options = selected?.reasoning ?? [];
+  $('reasonField').hidden = !options.length;
+  $('chatReasoning').replaceChildren(new Option('Bawaan', ''),
+    ...options.map(value => new Option(value, value)));
+  $('chatForm').hidden = !selected || (!thread && !temporary);
+  $('temporary').hidden = !models.length;
+  $('modelField').hidden = !models.length;
+  $('defaultModelField').hidden = !models.length;
+  $('temporary').setAttribute('aria-pressed', String(temporary));
+}
+
+function renderThread() {
+  $('threadTitle').textContent = temporary ? 'Chat sementara' : thread?.title || 'Chat AI';
+  $('connectionStatus').textContent = !connected ? 'Akun Codex belum terhubung.'
+    : temporary ? 'Solver.me tidak menyimpan chat sementara. Retensi penyedia model berlaku terpisah.'
+    : !thread ? 'Pilih percakapan atau mulai chat baru.' : '';
+  $('connectionStatus').hidden = !$('connectionStatus').textContent;
+  $('threadActions').hidden = !thread || temporary;
+  $('olderMessages').hidden = temporary || !olderMessages;
+  $('pinThread').textContent = thread?.pinned ? 'Lepas sematan' : 'Sematkan';
+  $('archiveThread').textContent = thread?.archived_at ? 'Kembalikan dari arsip' : 'Arsipkan';
+  sizeAwareModel();
+  renderMessages();
+}
+
+function activeMessages() {
+  if (temporary) return transient;
+  const byId = new Map(messages.map(message => [message.id, message]));
+  const branch = [];
+  const seen = new Set();
+  let key = activeLeaf;
+  while (byId.has(key) && !seen.has(key)) {
+    seen.add(key);
+    const message = byId.get(key);
+    branch.unshift(message);
+    key = message.parent_id;
   }
+  return branch;
 }
 
-function renderAnswer(element, text) {
-  const fragment = document.createDocumentFragment();
-  let paragraph = [];
-  let codeLines = null;
-  let list = null;
-  const flush = () => {
-    if (paragraph.length) { const p = document.createElement('p'); appendInline(p, paragraph.join('\n')); fragment.append(p); paragraph = []; }
-    list = null;
-  };
-  for (const line of text.split('\n')) {
-    if (/^\s*```/.test(line)) {
-      flush();
-      if (codeLines === null) codeLines = [];
-      else { const pre = document.createElement('pre'); const code = document.createElement('code'); code.textContent = codeLines.join('\n'); pre.append(code); fragment.append(pre); codeLines = null; }
-    } else if (codeLines !== null) codeLines.push(line);
-    else if (!line.trim()) flush();
-    else if (/^#{1,6}\s/.test(line)) { flush(); const h = document.createElement('h3'); appendInline(h, line.replace(/^#{1,6}\s+/, '')); fragment.append(h); }
-    else if (/^\s*(?:[-*]|\d+\.)\s+/.test(line)) {
-      if (paragraph.length) flush();
-      const tag = /^\s*\d+\./.test(line) ? 'OL' : 'UL';
-      if (!list || list.tagName !== tag) { list = document.createElement(tag); fragment.append(list); }
-      const li = document.createElement('li'); appendInline(li, line.replace(/^\s*(?:[-*]|\d+\.)\s+/, '')); list.append(li);
-    } else { list = null; paragraph.push(line); }
-  }
-  flush();
-  if (codeLines !== null) { const pre = document.createElement('pre'); pre.textContent = codeLines.join('\n'); fragment.append(pre); }
-  element.replaceChildren(fragment);
-}
-
-function addMessage(role, content = '') {
-  const article = document.createElement('article');
-  article.className = `message ${role}`;
-  const body = document.createElement('div'); body.className = 'message-body'; body.textContent = content;
-  if (role === 'user') article.append(body);
-  else {
-    const avatar = document.createElement('span'); avatar.className = 'assistant-avatar'; avatar.textContent = 'r'; avatar.setAttribute('aria-hidden', 'true');
-    const main = document.createElement('div'); main.className = 'message-main';
-    const label = document.createElement('p'); label.className = 'message-label'; label.textContent = 'Relay';
-    const actions = document.createElement('div'); actions.className = 'message-actions';
-    const state = document.createElement('span'); state.className = 'message-state'; actions.append(state);
-    main.append(label, body, actions); article.append(avatar, main);
-    article.state = state; article.actions = actions;
-  }
-  messages.append(article);
-  $('welcome').hidden = true; messages.hidden = false;
-  return { article, body };
-}
-
-function scrollToReply() {
-  const bottom = $('chatForm').getBoundingClientRect().bottom;
-  if (bottom > window.innerHeight - 20) window.scrollTo({ top: window.scrollY + bottom - window.innerHeight + 30, behavior: 'instant' });
-}
-
-$('chatForm').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const prompt = input.value.trim();
-  if (!token || !prompt || activeRequest) return;
-  showNotice();
-  const controller = new AbortController(); activeRequest = controller;
-  history.push({ role: 'user', content: prompt });
-  addMessage('user', prompt);
-  const reply = addMessage('assistant');
-  reply.body.textContent = 'Sedang berpikir'; reply.body.classList.add('thinking');
-  input.value = ''; input.style.height = ''; setBusy(true); scrollToReply();
-  let answer = '';
-  let complete = false;
-  let stateLabel = '';
+async function formatMessage(container, content) {
   try {
-    const response = await fetch('/v1/chat/completions', {
-      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      credentials: 'omit', cache: 'no-store',
-      body: JSON.stringify({ model: modelSelect.value, messages: history, stream: true, max_tokens: 2048 }),
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(285_000)]),
+    renderModule ??= import(document.documentElement.dataset.assets + '/chat-render.mjs');
+    const { renderMarkdown } = await renderModule;
+    if (!container.isConnected || container.dataset.format !== content) return;
+    renderMarkdown(container, content);
+    container.classList.remove('plain');
+    for (const code of container.querySelectorAll('pre code')) {
+      const copy = document.createElement('button');
+      copy.type = 'button'; copy.className = 'quiet'; copy.textContent = 'Salin kode';
+      const value = code.textContent;
+      copy.addEventListener('click', () => copyText(value));
+      code.parentElement.before(copy);
+    }
+  } catch { /* Plain text remains usable. */ }
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); status('chatStatus', 'Tersalin.'); }
+  catch { status('chatStatus', 'Pilih teks dan salin secara manual.', true); }
+}
+
+function renderMessages() {
+  const parentIds = new Set(messages.map(message => message.parent_id));
+  const leaves = messages.filter(message => message.role === 'assistant' && !parentIds.has(message.id));
+  const allLeaves = leaves.some(message => message.id === activeLeaf) ? leaves
+    : [...leaves, ...messages.filter(message => message.id === activeLeaf && message.role === 'assistant')];
+  $('branchField').hidden = temporary || allLeaves.length < 2;
+  if (!$('branchField').hidden) {
+    $('branches').replaceChildren(...allLeaves.map((message, index) =>
+      new Option('Cabang ' + (index + 1) + (statuses[message.status] ? ' · ' + statuses[message.status] : ''), message.id)));
+    $('branches').value = activeLeaf || '';
+  }
+  const fragment = document.createDocumentFragment();
+  for (const value of activeMessages()) {
+    const row = document.createElement('article');
+    row.className = 'message ' + value.role;
+    row.dataset.message = value.id;
+    const who = document.createElement('h2');
+    who.textContent = value.role === 'user' ? 'Anda' : 'Codex';
+    const body = document.createElement('div');
+    body.className = 'message-body plain';
+    body.textContent = value.content;
+    row.append(who, body);
+    if (value.role === 'assistant' && !['pending','streaming'].includes(value.status) && value.content) {
+      body.dataset.format = value.content;
+      formatMessage(body, value.content);
+    }
+    const label = document.createElement('small');
+    label.className = 'response-status';
+    label.textContent = statuses[value.status] || '';
+    label.hidden = !label.textContent;
+    row.append(label);
+    const actions = document.createElement('div');
+    actions.className = 'message-actions';
+    function button(text, handler) {
+      const control = document.createElement('button');
+      control.type = 'button'; control.className = 'quiet'; control.textContent = text;
+      control.addEventListener('click', handler);
+      actions.append(control);
+    }
+    if (value.content) button('Salin', () => copyText(value.content));
+    if (!temporary && models.length && value.role === 'user' && !running) {
+      button('Edit pesan', () => {
+        editing = value; $('chatPrompt').value = value.content;
+        status('chatStatus', 'Edit pesan lalu kirim untuk membuat cabang baru.');
+        $('chatPrompt').focus();
+      });
+    }
+    if (!temporary && models.length && value.role === 'assistant' && !running && !['streaming','pending'].includes(value.status)) {
+      button(value.status === 'completed' ? 'Buat ulang' : 'Coba lagi', () => respond({ regenerate: value }));
+    }
+    row.append(actions);
+    fragment.append(row);
+  }
+  $('messages').replaceChildren(fragment);
+}
+
+function fillModels() {
+  const choices = models.map(model => new Option(model.label || model.id, model.id));
+  $('chatModel').replaceChildren(...choices);
+  $('defaultModel').replaceChildren(new Option('Bawaan', ''), ...models.map(model => new Option(model.label || model.id, model.id)));
+  if (models.some(model => model.id === preferences.default_model)) $('chatModel').value = preferences.default_model;
+  $('defaultModel').value = preferences.default_model ?? '';
+}
+$('chatModel').addEventListener('change', sizeAwareModel);
+
+function historyItems(rows, append) {
+  const list = $('threadList');
+  if (!append) list.replaceChildren();
+  const today = new Date().toDateString();
+  for (const value of rows) {
+    const category = value.pinned ? 'Disematkan' : value.archived_at ? 'Arsip'
+      : new Date(value.updated_at).toDateString() === today ? 'Hari ini' : 'Sebelumnya';
+    let group = [...list.children].find(element => element.dataset.group === category);
+    if (!group) {
+      group = document.createElement('div');
+      group.dataset.group = category;
+      const heading = document.createElement('small');
+      heading.textContent = category;
+      group.append(heading); list.append(group);
+    }
+    if ([...group.children].some(element => element.dataset.thread === value.id)) continue;
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'quiet'; button.dataset.thread = value.id;
+    button.textContent = value.title;
+    button.addEventListener('click', () => openThread(value.id));
+    group.append(button);
+  }
+  for (const tile of list.querySelectorAll('[data-thread]')) {
+    if (!temporary && tile.dataset.thread === thread?.id) tile.setAttribute('aria-current', 'true');
+    else tile.removeAttribute('aria-current');
+  }
+}
+
+async function loadHistory(append = false) {
+  const version = ++historyRequest;
+  const page = append ? historyPage + 1 : 0;
+  const query = new URLSearchParams({ page: String(page), q: $('chatSearch').value });
+  try {
+    const result = await api('/threads?' + query);
+    if (!signedIn || version !== historyRequest) return;
+    historyPage = page;
+    historyItems(result.threads, append);
+    $('moreThreads').hidden = !result.more;
+  } catch (error) { if (signedIn && version === historyRequest) status('chatStatus', error.message, true); }
+}
+$('chatSearch').addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => loadHistory(), 200);
+});
+$('moreThreads').addEventListener('click', () => loadHistory(true));
+
+async function openThread(id) {
+  resetSelection();
+  const version = workspaceVersion;
+  try {
+    const data = await api('/threads/' + id + '/messages');
+    if (version !== workspaceVersion) return;
+    temporary = false; thread = data.thread; messages = data.messages; activeLeaf = thread.active_leaf_id;
+    messagePage = 0; olderMessages = Boolean(data.more);
+    if (compact.matches) closeHistory(false);
+    renderThread(); historyItems([], true);
+    $('chatThread').focus();
+  } catch (error) { if (signedIn && version === workspaceVersion) status('chatStatus', error.message, true); }
+}
+$('newThread').addEventListener('click', async () => {
+  const version = workspaceVersion;
+  $('newThread').disabled = true;
+  try {
+    const result = await api('/threads', { method: 'POST' });
+    if (version !== workspaceVersion) return;
+    await openThread(result.thread.id);
+    loadHistory();
+  } catch (error) { if (signedIn) status('chatStatus', error.message, true); }
+  finally { $('newThread').disabled = false; }
+});
+
+function mergeMessages(earlier, later) {
+  return [...new Map([...earlier, ...later].map(message => [message.id, message])).values()];
+}
+
+$('olderMessages').addEventListener('click', async () => {
+  if (!thread || !olderMessages) return;
+  const version = workspaceVersion, id = thread.id;
+  $('olderMessages').disabled = true;
+  try {
+    const page = messagePage + 1;
+    const data = await api('/threads/' + id + '/messages?page=' + page);
+    if (version !== workspaceVersion) return;
+    messagePage = page; olderMessages = Boolean(data.more);
+    messages = mergeMessages(data.messages, messages);
+    renderThread();
+  } catch (error) { if (version === workspaceVersion) status('chatStatus', error.message, true); }
+  finally { $('olderMessages').disabled = false; }
+});
+$('temporary').addEventListener('click', () => {
+  resetSelection();
+  temporary = !temporary; transient = [];
+  renderThread(); historyItems([], true);
+  if (temporary) $('chatPrompt').focus();
+});
+
+async function changeThread(body) {
+  const version = workspaceVersion, id = thread?.id;
+  if (!id || temporary) return;
+  try {
+    const result = await api('/threads/' + id, { method: 'PATCH', body });
+    if (version !== workspaceVersion) return;
+    thread = result.thread;
+    activeLeaf = thread.active_leaf_id;
+    renderThread(); loadHistory();
+    return true;
+  } catch (error) { if (version === workspaceVersion) status('chatStatus', error.message, true); }
+}
+$('renameThread').addEventListener('click', () => {
+  $('newTitle').value = thread.title;
+  $('renameDialog').showModal();
+});
+$('renameForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (await changeThread({ title: $('newTitle').value })) $('renameDialog').close();
+});
+$('pinThread').addEventListener('click', () => changeThread({ pinned: !thread.pinned }));
+$('archiveThread').addEventListener('click', () => changeThread({ archived: !thread.archived_at }));
+$('branches').addEventListener('change', () => {
+  resetSelection();
+  changeThread({ leafId: $('branches').value });
+});
+$('deleteThread').addEventListener('click', async () => {
+  if (!thread || !window.confirm('Hapus percakapan dan semua cabangnya?')) return;
+  const id = thread.id;
+  resetSelection();
+  const version = workspaceVersion;
+  try {
+    await api('/threads/' + id, { method: 'DELETE' });
+    if (version !== workspaceVersion) return;
+    thread = undefined; activeLeaf = undefined; messages = [];
+    olderMessages = false;
+    renderThread(); loadHistory();
+  } catch (error) { if (version === workspaceVersion) status('chatStatus', error.message, true); }
+});
+
+async function exportThread(format) {
+  if (!thread) return;
+  const version = workspaceVersion;
+  while (olderMessages) {
+    try {
+      const page = messagePage + 1;
+      const data = await api('/threads/' + thread.id + '/messages?page=' + page);
+      if (version !== workspaceVersion) return;
+      messages = mergeMessages(data.messages, messages);
+      messagePage = page; olderMessages = Boolean(data.more);
+    } catch (error) { if (version === workspaceVersion) status('chatStatus', error.message, true); return; }
+  }
+  renderThread();
+  const history = activeMessages();
+  const content = format === 'json'
+    ? JSON.stringify({ title: thread.title, messages: messages.map(({ id, parent_id, role, status, content, created_at }) =>
+      ({ id, parentId: parent_id, role, status, content, createdAt: created_at })) }, null, 2)
+    : '# ' + thread.title + '\n\n' + history.map(message => '## ' + (message.role === 'user' ? 'Anda' : 'Codex') +
+      (statuses[message.status] ? ' · ' + statuses[message.status] : '') + '\n\n' + message.content).join('\n\n');
+  const url = URL.createObjectURL(new Blob([content], { type: format === 'json' ? 'application/json' : 'text/markdown' }));
+  const link = document.createElement('a');
+  link.href = url; link.download = 'solver-chat.' + (format === 'json' ? 'json' : 'md');
+  document.body.append(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+$('exportMarkdown').addEventListener('click', () => exportThread('md'));
+$('exportJson').addEventListener('click', () => exportThread('json'));
+
+function syncRunning() {
+  $('sendMessage').hidden = Boolean(running);
+  $('stopMessage').hidden = !running;
+  $('chatPrompt').readOnly = Boolean(running);
+}
+$('stopMessage').addEventListener('click', () => running?.controller.abort());
+
+async function respond({ regenerate } = {}) {
+  if (running || !models.length || (!temporary && !thread)) return;
+  const prompt = $('chatPrompt').value.trim();
+  if (!regenerate && !prompt) return;
+  const version = workspaceVersion;
+  const requestId = crypto.randomUUID();
+  const controller = new AbortController();
+  const current = { controller, requestId };
+  const prior = temporary ? transient.slice() : null;
+  const selectedEdit = editing;
+  const context = temporary ? prior.filter((value, index) => value.role === 'assistant' ? value.status === 'completed'
+    : prior[index + 1]?.status === 'completed').slice(-80).map(({ role, content }) => ({ role, content })) : undefined;
+  const body = { requestId, modelId: $('chatModel').value, temporary, reasoning: $('chatReasoning').value || undefined,
+    content: regenerate ? undefined : prompt, threadId: temporary ? undefined : thread.id,
+    parentId: temporary ? undefined : selectedEdit ? selectedEdit.parent_id : activeLeaf || null, context };
+  const path = regenerate ? '/messages/' + regenerate.id + '/regenerate' : '/respond';
+  running = current;
+  syncRunning(); status('chatStatus', 'Menunggu respons…');
+  let reply, finalStatus, started = false;
+  try {
+    const response = await fetch('/api/chat' + path, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', cache: 'no-store',
+      body: JSON.stringify(body), signal: controller.signal,
     });
     if (!response.ok) {
-      const errors = { 401: 'Token tidak berlaku. Buka pengaturan untuk menghubungkan ulang.',
-        429: 'Model sedang mencapai batas penggunaan. Coba model lain atau tunggu sebentar.',
-        502: 'Backend belum bisa dijangkau. Coba lagi sebentar.', 504: 'Model membutuhkan waktu terlalu lama. Coba pertanyaan yang lebih singkat.' };
-      throw new Error(errors[response.status] || `Permintaan belum berhasil (HTTP ${response.status}). Coba lagi.`);
+      if ([401,403].includes(response.status)) lock('Sesi berakhir. Masuk kembali.');
+      const payload = await response.json().catch(() => null);
+      throw new Error(payload?.error?.message || 'Respons model belum tersedia.');
     }
-    if (!(response.headers.get('content-type') || '').includes('text/event-stream')) {
-      const result = await response.json();
-      answer = result.choices?.[0]?.message?.content || '';
-      complete = Boolean(answer);
-    } else {
-      for await (const data of readSseData(response.body)) {
-        if (activeRequest !== controller) return;
-        if (data.trim() === '[DONE]') { complete = true; break; }
-        let packet;
-        try { packet = JSON.parse(data); } catch { throw new Error('Respons model tidak dapat dibaca. Coba lagi.'); }
-        if (packet.error) throw new Error('Model tidak dapat menyelesaikan respons. Coba model lain.');
-        const choice = packet.choices?.[0];
-        const piece = choice?.delta?.content;
-        if (typeof piece === 'string') answer += piece;
-        if (choice?.finish_reason) complete = true;
-        if (answer) { reply.body.classList.remove('thinking'); reply.body.textContent = answer; scrollToReply(); }
+    for await (const data of readSseData(response.body)) {
+      if (running !== current || workspaceVersion !== version) return;
+      const event = JSON.parse(data);
+      if (event.requestId !== requestId) continue;
+      if (event.type === 'response.started') {
+        started = true;
+        const user = event.user || { id: requestId + '-user', role: 'user', content: prompt, status: 'completed' };
+        reply = { ...event.answer, id: event.answer?.id || requestId, role: 'assistant', content: '', status: 'streaming' };
+        if (temporary) transient.push(user, reply);
+        else {
+          if (event.user && !messages.some(value => value.id === user.id)) messages.push(user);
+          messages.push(reply);
+          activeLeaf = reply.id;
+          thread.active_leaf_id = activeLeaf;
+          if (thread.title === 'Chat baru' && event.user) {
+            thread.title = [...event.user.content.trim().replace(/\s+/g, ' ')].slice(0, 80).join('');
+            $('threadTitle').textContent = thread.title;
+          }
+        }
+        editing = null; $('chatPrompt').value = ''; renderMessages();
+      } else if (event.type === 'text.delta' && reply && typeof event.delta === 'string') {
+        reply.content += event.delta;
+        const row = $('messages').lastElementChild;
+        if (row?.dataset.message === reply.id) row.querySelector('.message-body').textContent = reply.content;
+        const threadView = $('chatThread');
+        if (threadView.scrollHeight - threadView.scrollTop - threadView.clientHeight < 250) threadView.scrollTop = threadView.scrollHeight;
+      } else if (event.status) {
+        finalStatus = event.status;
+        if (!event.saved) status('chatStatus', 'Respons tampil, tetapi penyimpanan belum berhasil.', true);
+        else if (event.reason === 'timeout') status('chatStatus', 'Waktu tunggu habis. Coba lagi.', true);
+        else status('chatStatus', statuses[finalStatus] || 'Respons selesai.');
       }
     }
-    if (!answer.trim()) throw new Error('Model belum mengirim jawaban. Coba lagi atau pilih model lain.');
-    if (!complete) stateLabel = 'Koneksi berakhir. Jawaban mungkin belum lengkap.';
   } catch (error) {
-    if (activeRequest !== controller) return;
-    if (controller.signal.aborted) stateLabel = 'Dihentikan';
-    else {
-      const message = error.name === 'TimeoutError' ? 'Waktu tunggu habis. Coba lagi.' : error.message;
-      showNotice(message);
-      stateLabel = 'Respons belum selesai';
-      reply.article.state.classList.add('error');
-    }
+    if (running !== current || version !== workspaceVersion) return;
+    if (controller.signal.aborted) status('chatStatus', 'Respons dihentikan.');
+    else status('chatStatus', error.message, true);
   } finally {
-    if (activeRequest === controller) {
-      activeRequest = null;
-      reply.body.classList.remove('thinking');
-      reply.body.textContent = '';
-      if (answer) {
-        renderAnswer(reply.body, answer);
-        history.push({ role: 'assistant', content: answer });
-        const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = 'Salin jawaban';
-        copy.addEventListener('click', async () => {
-          try { await navigator.clipboard.writeText(answer); copy.textContent = 'Tersalin'; }
-          catch { copy.textContent = 'Pilih teks untuk menyalin'; }
-        });
-        reply.article.actions.prepend(copy);
-      } else reply.body.textContent = controller.signal.aborted ? 'Jawaban dihentikan.' : 'Belum ada jawaban.';
-      reply.article.state.textContent = stateLabel;
-      setBusy(false);
-      input.focus();
+    if (running === current && version === workspaceVersion) {
+      if (reply) reply.status = finalStatus || (controller.signal.aborted ? 'stopped' : reply.content ? 'partial' : 'failed');
+      if (!started && !regenerate) $('chatPrompt').value = prompt;
+      running = null;
+      syncRunning(); renderMessages();
+      if (!temporary && started) loadHistory();
+      $('chatPrompt').focus();
     }
   }
+}
+$('chatForm').addEventListener('submit', event => { event.preventDefault(); respond(); });
+
+$('openPreferences').addEventListener('click', () => {
+  $('instructions').value = preferences.custom_instruction || '';
+  $('defaultModel').value = preferences.default_model || '';
+  status('preferencesStatus');
+  $('preferencesDialog').showModal();
+});
+$('preferencesForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  try {
+    const result = await api('/preferences', { method: 'PATCH', body: {
+      customInstruction: $('instructions').value, defaultModel: $('defaultModel').value || null,
+    } });
+    if (!signedIn) return;
+    preferences = result.preferences;
+    $('preferencesDialog').close();
+    status('chatStatus', 'Pengaturan disimpan.');
+  } catch (error) { if (signedIn) status('preferencesStatus', error.message, true); }
 });
 
-// No persistence: clear volatile state when navigating away, including back/forward cache.
-window.addEventListener('pagehide', disconnect);
-window.addEventListener('pageshow', (event) => { if (event.persisted) openConnection(); });
+async function unlock() {
+  signedIn = true;
+  const version = ++workspaceVersion;
+  $('chatGate').hidden = true; $('chatWorkspace').hidden = false;
+  setHistory(!compact.matches);
+  $('chatPrompt').value = '';
+  syncRunning();
+  renderThread();
+  try {
+    const [connection, catalog, prefs] = await Promise.all([api('/codex/status'), api('/models'), api('/preferences')]);
+    if (version !== workspaceVersion) return;
+    connected = connection.connected; models = catalog.models; preferences = prefs.preferences;
+    fillModels(); renderThread();
+    loadHistory();
+    const latest = (() => { try { return sessionStorage.getItem('solver-chat-thread'); } catch { return null; } })();
+    if (latest) openThread(latest);
+  } catch (error) { if (signedIn && version === workspaceVersion) status('chatStatus', error.message, true); }
+}
+
+$('loginForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  $('loginButton').disabled = true;
+  status('loginStatus', 'Memeriksa akun…');
+  try {
+    await api('/login', { method: 'POST', body: { email: $('chatEmail').value, password: $('chatPassword').value } });
+    $('loginForm').reset();
+    status('loginStatus');
+    await unlock();
+  } catch (error) { status('loginStatus', error.message, true); }
+  finally { $('chatPassword').value = ''; $('loginButton').disabled = false; }
+});
+$('logout').addEventListener('click', async () => {
+  try {
+    await api('/logout', { method: 'POST' });
+    try { sessionStorage.removeItem('solver-chat-thread'); } catch { /* Nothing persistent to clear. */ }
+    lock();
+    $('chatEmail').focus();
+  } catch (error) { if (signedIn) status('chatStatus', error.message, true); }
+});
+
+async function verifySession() {
+  try { await api('/session'); await unlock(); }
+  catch (error) { if (error.status !== 401) status('loginStatus', error.message, true); }
+}
+window.addEventListener('pagehide', () => {
+  if (signedIn && thread && !temporary) {
+    try { sessionStorage.setItem('solver-chat-thread', thread.id); } catch { /* Reopen from history if storage is blocked. */ }
+  }
+  lock();
+});
+window.addEventListener('pageshow', event => { if (event.persisted) verifySession(); });
+verifySession();

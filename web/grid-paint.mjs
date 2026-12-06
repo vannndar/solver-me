@@ -1,6 +1,6 @@
 // Pointer painting uses one fill/erase value for the whole stroke. Exact segment
 // intersections cover cells between sparse pointer events, including fast swipes.
-export function enableGridPainting(container, { columns, rows, read, write, onChange }) {
+export function enableGridPainting(container, { columns, rows, read, write, onChange, onStart }) {
   let stroke = null, suppressClick = false;
   const document = container.ownerDocument, view = document.defaultView;
 
@@ -63,6 +63,7 @@ export function enableGridPainting(container, { columns, rows, read, write, onCh
     const cell = cellFromTarget(event.target);
     if (!cell) return;
     const index = Number(cell.dataset.cell);
+    onStart?.();
     stroke = { pointerId: event.pointerId, value: !Boolean(read(index)), visited: new Set(),
       previous: { x: event.clientX, y: event.clientY }, geometry: geometry() };
     suppressClick = true;
@@ -93,6 +94,7 @@ export function enableGridPainting(container, { columns, rows, read, write, onCh
     if (!cell) return;
     // Enter, Space and assistive technology still activate a single cell.
     const index = Number(cell.dataset.cell);
+    onStart?.();
     write(index, !Boolean(read(index))); onChange();
   });
 }

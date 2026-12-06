@@ -5,27 +5,39 @@ import { readFileSync } from 'node:fs';
 
 const container = `paste-db-test-${Date.now()}`;
 const image = 'postgres:17-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0';
-const psqlArgs = ['exec', '-i', container, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres'];
+const port = process.env.SOLVER_TEST_PG_PORT;
+const database = process.env.SOLVER_TEST_PG_DATABASE;
+if (port && (!/^\d{4,5}$/.test(port) || !/^solver_test_[a-z0-9_]+$/.test(database || ''))) {
+  throw new Error('Use an empty solver_test_* database in a temporary loopback PostgreSQL cluster.');
+}
+const client = port ? 'psql' : 'docker';
+const psqlArgs = [...(port ? ['-h', '127.0.0.1', '-p', port, '-d', database] : ['exec', '-i', container, 'psql']),
+  '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres'];
 const quote = text => `'${text.replaceAll("'", "''")}'`;
-const query = sql => execFileSync('docker', psqlArgs, { input: sql, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+const query = sql => {
+  try { return execFileSync(client, psqlArgs, { input: sql, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, PGCLIENTENCODING: 'UTF8' } }).trim(); }
+  catch (error) { throw new Error(error.stderr?.trim() || error.message, { cause: error }); }
+};
 const room = 'a'.repeat(64);
 const addSql = (hash = room) => `set role service_role; select public.paste_note_add('${hash}', 'temporary test', 600);`;
 const add = (hash = room) => JSON.parse(query(addSql(hash)));
 
-execFileSync('docker', ['run', '--rm', '-d', '--name', container, '--network', 'none', '--memory', '256m',
+if (!port) execFileSync('docker', ['run', '--rm', '-d', '--name', container, '--network', 'none', '--memory', '256m',
   '--tmpfs', '/var/lib/postgresql/data:rw,size=256m', '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', image], { stdio: 'pipe' });
 try {
-  for (let i = 0; ; i++) {
+  for (let i = 0; !port; i++) {
     try { execFileSync('docker', ['exec', container, 'pg_isready', '-U', 'postgres'], { stdio: 'pipe' }); break; }
     catch { assert(i < 60, 'PostgreSQL did not become ready'); await new Promise(resolve => setTimeout(resolve, 250)); }
   }
-  query('create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;');
+  if (!port) query('create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;');
+  assert.equal(query("select to_regclass('public.paste_notes') is null"), 't', 'test database must be empty');
   const migration = readFileSync(new URL('../supabase/migrations/202611120001_paste_notes.sql', import.meta.url), 'utf8');
   query(migration);
   query(migration); // Setup is safe to retry before deployment.
   query(readFileSync(new URL('../supabase/migrations/202611130001_paste_subjects.sql', import.meta.url), 'utf8'));
   query(readFileSync(new URL('../supabase/migrations/202611130002_paste_one_mb.sql', import.meta.url), 'utf8'));
-  query('create schema storage; create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);');
+  query('create schema storage; create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); create table storage.objects(id bigint generated always as identity,bucket_id text); alter table storage.objects enable row level security; grant usage on schema storage to anon,authenticated; grant select,insert on storage.objects to anon,authenticated; create policy other_project_storage on storage.objects to anon,authenticated using (true);');
   query(readFileSync(new URL('../supabase/migrations/202611130003_paste_files.sql', import.meta.url), 'utf8'));
   assert.equal(query("select relrowsecurity from pg_class where oid = 'public.paste_notes'::regclass"), 't');
   for (const role of ['anon', 'authenticated']) {
@@ -59,7 +71,7 @@ try {
   query(`insert into public.paste_notes (room_hash,text,created_at,expires_at)
     select '${room}','seed',now(),now()+interval '1 hour' from generate_series(1,24);`);
   const run = promisify(execFile);
-  const parallel = await Promise.all([1, 2].map(() => run('docker', [...psqlArgs, '-c', addSql()])));
+  const parallel = await Promise.all([1, 2].map(() => run(client, [...psqlArgs, '-c', addSql()])));
   const results = parallel.map(result => JSON.parse(result.stdout.trim()));
   assert.equal(results.filter(result => result.note).length, 1);
   assert.equal(results.filter(result => result.status === 409).length, 1);
@@ -101,9 +113,14 @@ try {
   query(`update public.paste_notes set upload_deadline=now()-interval '1 second' where id='${abandoned.id}';`);
   assert.equal(query('set role service_role; select count(*) from public.paste_file_cleanup_candidates();'),'1');
   assert.equal(query('select count(*) from public.paste_notes'),'0');
-  console.log(JSON.stringify({ postgres: '17', schema: 'passed', rlsAndGrants: 'passed', expiry: 'passed', files: 'pending, finalize, room isolation, size limit, deletion queue and abandoned cleanup passed',
+  query(readFileSync(new URL('../supabase/migrations/202612060001_paste_rooms.sql', import.meta.url), 'utf8'));
+  query("create schema auth; create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$; grant usage on schema auth to authenticated;");
+  query(readFileSync(new URL('../supabase/migrations/202612060002_chat_owner.sql', import.meta.url), 'utf8'));
+  query(readFileSync(new URL('../test/fixtures/redesign.sql', import.meta.url), 'utf8'));
+  console.log(JSON.stringify({ postgres: query("show server_version"), schema: 'passed', rlsAndGrants: 'passed', expiry: 'passed', files: 'pending, finalize, room isolation, size limit, deletion queue and abandoned cleanup passed',
+    redesign: 'one-time pairing, expiry, revocation, idempotency, storage privacy, owner RLS, session revocation, message idempotency and history cascade passed',
     rateLimitAfterDelete: 'passed', concurrentRoomLimit: 'passed', totalLimit: 'passed',
     cron: 'requires hosted Supabase pg_cron; not run in this PostgreSQL test' }));
 } finally {
-  execFileSync('docker', ['stop', '--time', '2', container], { stdio: 'pipe' });
+  if (!port) execFileSync('docker', ['stop', '--time', '2', container], { stdio: 'pipe' });
 }

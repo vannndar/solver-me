@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { gunzipSync } from 'node:zlib';
 import vm from 'node:vm';
-import { normalizePiece, canPlace, applyPlacement, solveBoard } from '../web/solver-core.mjs';
+import { advanceCombo, normalizePiece, canPlace, applyPlacement, solveBoard } from '../web/solver-core.mjs';
 import { detectScreenshot, findBoardRect, readBoard, readPiece } from '../web/solver-image.mjs';
 import { createApplication } from '../lib/web.mjs';
 import { enableGridPainting } from '../web/grid-paint.mjs';
@@ -125,36 +125,35 @@ test('real Classic screenshot detects the whole board rather than a crop shifted
 });
 
 test('legacy room links preserve the fragment and move to /paste without server transmission', () => {
-  const script=readFileSync(new URL('../web/solver.mjs',import.meta.url),'utf8').replace(/^import .*;\n/gm,'');
+  const script=readFileSync(new URL('../web/solver.mjs',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'');
   let target;
   vm.runInNewContext(script,{URLSearchParams,location:{pathname:'/',hash:'#r=abcdefghijklmnopqrstuv',replace:value=>{target=value;}}});
   assert.equal(target,'/paste#r=abcdefghijklmnopqrstuv');
 });
 
-test('routing separates pages, serves worker modules, and preserves relay authentication', async () => {
-  const calls=[];
-  const app=createApplication({relay:async request=>{calls.push(new URL(request.url).pathname);return new Response('relay',{status:401});},paste:async()=>Response.json({notes:[]})});
+test('routing separates public tools and private chat and serves worker modules', async () => {
+  const app=createApplication();
   const home=await app(new Request('https://solver.example/'));
   assert.match(await home.text(),/id="board"/); assert.match(home.headers.get('content-security-policy'),/worker-src 'self'/);
-  for (const path of ['/paste','/chat','/paste/','/chat/']) assert.match(await (await app(new Request(`https://solver.example${path}`))).text(),/id="pastePanel"/);
+  for (const path of ['/paste','/paste/']) assert.match(await (await app(new Request(`https://solver.example${path}`))).text(),/id="pastePanel"/);
+  for (const path of ['/chat','/chat/']) assert.match(await (await app(new Request(`https://solver.example${path}`))).text(),/id="chatGate"/);
   for (const path of ['/solver.mjs','/solver-core.mjs','/solver-image.mjs','/solver-worker.mjs','/grid-paint.mjs']) assert.equal((await app(new Request(`https://solver.example${path}`))).status,200);
-  assert.equal((await app(new Request('https://solver.example/v1/models'))).status,401);
-  assert.deepEqual(calls,['/v1/models']);
+  assert.equal((await app(new Request('https://solver.example/v1/models'))).status,404);
   assert.equal((await app(new Request('https://solver.example/chat',{method:'POST'}))).status,405);
 });
 
-test('solver UI validates review, computes steps, invalidates edits, and applies the final board locally', async () => {
+test('solver UI reuses the edit board for legal results, supports undo, and discards stale work', async () => {
   const html=readFileSync(new URL('../web/solver.html',import.meta.url),'utf8');
   const script=readFileSync(new URL('../web/solver.mjs',import.meta.url),'utf8')
-    .replace("import { normalizePiece } from './solver-core.mjs';",'const { normalizePiece } = window.testHelpers;')
-    .replace("import { detectScreenshot, readBoard, readPiece } from './solver-image.mjs';",'const { detectScreenshot, readBoard, readPiece } = window.testHelpers;')
+    .replace("import { advanceCombo, applyPlacement, normalizePiece } from './solver-core.mjs';",'const { advanceCombo, applyPlacement, normalizePiece } = window.testHelpers;')
+    .replace("import { readBoard, readPiece } from './solver-image.mjs';",'const { readBoard, readPiece } = window.testHelpers;')
     .replace("import { enableGridPainting } from './grid-paint.mjs';",'const { enableGridPainting } = window.testHelpers;');
   const dom=new JSDOM(html,{url:'https://solver.example/',runScripts:'outside-only',pretendToBeVisual:true});
   const {window}=dom, get=id=>window.document.getElementById(id);
   let active=0,transmissions=0,lastResult=null;
   const requests=[];
   window.fetch=()=>{transmissions++;assert.fail('solver must not upload or request a model');};
-  window.testHelpers={normalizePiece,detectScreenshot,readBoard,readPiece,enableGridPainting};
+  window.testHelpers={advanceCombo,applyPlacement,normalizePiece,readBoard,readPiece,enableGridPainting};
   window.Storage.prototype.setItem=()=>assert.fail('solver must not persist images or boards');
   window.Worker=class {
     constructor(){active++;}
@@ -165,13 +164,15 @@ test('solver UI validates review, computes steps, invalidates edits, and applies
     window.eval(script);
     assert.equal(get('board').children.length,64); assert.equal(get('pieceEditors').querySelectorAll('.piece-cell').length,75);
     assert.equal(get('comboChance').value,'3');
-    get('solveButton').click(); assert.match(get('solveNotice').textContent,/Periksa papan/);
+    get('solveButton').click(); assert.match(get('solveNotice').textContent,/sedikitnya satu balok/);
     get('exampleButton').click(); get('solveButton').click();
     for(let i=0;i<20&&get('results').hidden;i++) await new Promise(setImmediate);
-    assert.equal(get('results').hidden,false); assert.match(get('resultBadge').textContent,/3 \/ 3/); assert.equal(active,0);
+    assert.equal(get('results').hidden,false); assert.match(get('resultSummary').textContent,/3 dari 3/); assert.equal(active,0);
+    assert.equal(get('resultBoard'),null);
+    assert(get('board').querySelector('.next'));
     assert.equal(requests.at(-1).comboRemaining,3);
     get('comboChance').value='1';get('comboChance').dispatchEvent(new window.Event('change'));
-    assert.equal(get('results').hidden,true);assert.equal(get('reviewedInput').checked,true);
+    assert.equal(get('results').hidden,true);
     assert.match(get('comboHint').textContent,/berikutnya harus pecah/);
     get('solveButton').click();
     for(let i=0;i<20&&get('results').hidden;i++)await new Promise(setImmediate);
@@ -181,7 +182,12 @@ test('solver UI validates review, computes steps, invalidates edits, and applies
     get('useFinalBoard').click(); assert.equal(get('results').hidden,true); assert.equal(get('pieceEditors').querySelectorAll('.piece-cell.filled').length,0);
     assert.equal(get('comboChance').value,String(lastResult.combo.remaining));
     get('exampleButton').click(); get('solveButton').click(); get('board').children[0].click();
-    await new Promise(setImmediate); assert.equal(get('results').hidden,true); assert.equal(active,0); assert.equal(get('reviewedInput').checked,false);
+    await new Promise(setImmediate); assert.equal(get('results').hidden,true); assert.equal(active,0);
+    assert.equal(get('board').children[0].getAttribute('aria-pressed'),'false');
+    get('undo').click();
+    assert.equal(get('board').children[0].getAttribute('aria-pressed'),'true');
+    get('redo').click();
+    assert.equal(get('board').children[0].getAttribute('aria-pressed'),'false');
     assert.equal(transmissions,0);
   } finally {window.dispatchEvent(new window.Event('pagehide'));dom.window.close();}
 });
