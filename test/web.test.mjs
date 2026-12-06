@@ -128,3 +128,81 @@ test('chat UI validates a token, streams a safe answer, clears history, and forg
   assert.equal(fresh.document.getElementById('connectionDialog').open, true);
   fresh.dom.window.close();
 });
+
+test('a stopped chat response stays visible and does not enter the next request context', async () => {
+  const sent = [];
+  const page = createPage(async (url, init) => {
+    if (url === '/v1/models') return Response.json({ data: [{ id: 'test-model' }] });
+    sent.push(JSON.parse(init.body).messages);
+    if (sent.length === 1) {
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Potongan"}}]}\n\n'));
+          init.signal.addEventListener('abort', () => controller.error(init.signal.reason), { once: true });
+        },
+      });
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    }
+    return Response.json({ choices: [{ message: { content: 'Selesai' } }] });
+  });
+  const get = id => page.document.getElementById(id);
+  try {
+    get('tokenInput').value = 'test-token'; submit(page, 'connectionForm');
+    await until(() => !get('connectionDialog').open);
+    get('promptInput').value = 'Pertanyaan dihentikan'; submit(page, 'chatForm');
+    await until(() => get('messages').textContent.includes('Potongan'));
+    get('stopButton').click();
+    await until(() => get('messages').textContent.includes('Dihentikan'));
+    get('promptInput').value = 'Pertanyaan baru'; submit(page, 'chatForm');
+    await until(() => sent.length === 2);
+    assert.deepEqual(sent[1], [{ role: 'user', content: 'Pertanyaan baru' }]);
+  } finally { page.dom.window.close(); }
+});
+
+test('switching paste rooms discards only approved drafts and ignores a delayed publish', async () => {
+  const pasteSource = readFileSync(new URL('../web/paste.mjs', import.meta.url), 'utf8');
+  const dom = new JSDOM(html, { url: 'https://relay.example/paste#r=123456', runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom;
+  const page = { window, document: window.document };
+  const get = id => page.document.getElementById(id);
+  const writes = [];
+  let confirmDiscard = false;
+  let finishFirst;
+  window.TextEncoder = TextEncoder;
+  window.AbortController = AbortController;
+  window.AbortSignal = AbortSignal;
+  window.confirm = () => confirmDiscard;
+  window.fetch = async (_url, init) => {
+    if (init.method === 'GET') return Response.json({ notes: [] });
+    writes.push(init);
+    if (writes.length === 1) await new Promise(resolve => { finishFirst = resolve; });
+    return Response.json({});
+  };
+  try {
+    window.eval(pasteSource);
+    get('pasteSubject').value = 'Draft A';
+    get('pasteInput').value = 'Teks A';
+    get('joinRoomInput').value = '654321';
+    submit(page, 'joinRoomForm');
+    assert.equal(get('pasteInput').value, 'Teks A');
+    assert.equal(get('roomName').textContent, '123456');
+    submit(page, 'pasteForm');
+    await until(() => !!finishFirst);
+    confirmDiscard = true;
+    submit(page, 'joinRoomForm');
+    assert.equal(get('roomName').textContent, '654321');
+    assert.equal(get('pasteInput').value, '');
+    assert.equal(get('pasteSubject').value, '');
+    assert(writes[0].signal.aborted);
+    get('pasteInput').value = 'Teks B';
+    finishFirst();
+    await new Promise(setImmediate);
+    assert.equal(get('pasteInput').value, 'Teks B');
+    submit(page, 'pasteForm');
+    assert.equal(writes[1].headers['x-paste-room'], '654321');
+    assert.equal(JSON.parse(writes[1].body).text, 'Teks B');
+  } finally {
+    window.dispatchEvent(new window.Event('pagehide'));
+    window.close();
+  }
+});

@@ -202,7 +202,7 @@ $('chatForm').addEventListener('submit', async (event) => {
   if (!token || !prompt || activeRequest) return;
   showNotice();
   const controller = new AbortController(); activeRequest = controller;
-  history.push({ role: 'user', content: prompt });
+  const userMessage = { role: 'user', content: prompt };
   addMessage('user', prompt);
   const reply = addMessage('assistant');
   reply.body.textContent = 'Sedang berpikir'; reply.body.classList.add('thinking');
@@ -214,7 +214,7 @@ $('chatForm').addEventListener('submit', async (event) => {
     const response = await fetch('/v1/chat/completions', {
       method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       credentials: 'omit', cache: 'no-store',
-      body: JSON.stringify({ model: modelSelect.value, messages: history, stream: true, max_tokens: 2048 }),
+      body: JSON.stringify({ model: modelSelect.value, messages: [...history, userMessage], stream: true, max_tokens: 2048 }),
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(285_000)]),
     });
     if (!response.ok) {
@@ -237,7 +237,7 @@ $('chatForm').addEventListener('submit', async (event) => {
         const choice = packet.choices?.[0];
         const piece = choice?.delta?.content;
         if (typeof piece === 'string') answer += piece;
-        if (choice?.finish_reason) complete = true;
+        if (choice?.finish_reason) { complete = choice.finish_reason === 'stop'; break; }
         if (answer) { reply.body.classList.remove('thinking'); reply.body.textContent = answer; scrollToReply(); }
       }
     }
@@ -259,7 +259,9 @@ $('chatForm').addEventListener('submit', async (event) => {
       reply.body.textContent = '';
       if (answer) {
         renderAnswer(reply.body, answer);
-        history.push({ role: 'assistant', content: answer });
+        if (complete && !controller.signal.aborted && !stateLabel) {
+          history.push(userMessage, { role: 'assistant', content: answer });
+        }
         const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = 'Salin jawaban';
         copy.addEventListener('click', async () => {
           try { await navigator.clipboard.writeText(answer); copy.textContent = 'Tersalin'; }

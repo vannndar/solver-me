@@ -9,7 +9,7 @@ let timer = null;
 let revision = 0;
 let lastFingerprint = '';
 let pendingPoll = null;
-let publishing = false;
+let publishing = null;
 let latestNotes = [];
 let active = true;
 
@@ -35,6 +35,18 @@ function readRoom(input) {
 function shareLink() { return `${location.origin}/paste#r=${room}`; }
 
 function setRoom(value) {
+  if (value === room) return true;
+  if (room && ($('pasteSubject').value || $('pasteInput').value || selectedFile) &&
+      !window.confirm('Buang draft dan lampiran sebelum pindah ruang?')) {
+    history.replaceState(null, '', `${location.pathname}${location.search}#r=${room}`);
+    return false;
+  }
+  publishing?.abort();
+  publishing = null;
+  $('pasteForm').reset();
+  clearFile();
+  $('clearFileButton').disabled = false;
+  $('publishLabel').textContent = 'Kirim memo';
   room = value;
   revision++;
   etag = '';
@@ -55,6 +67,7 @@ function setRoom(value) {
   notice();
   renderNotes([]);
   poll();
+  return true;
 }
 
 function showPanel(panel) {
@@ -73,7 +86,7 @@ function showPanel(panel) {
   if (chat) document.dispatchEvent(new CustomEvent('relay:show-chat'));
   else poll();
 }
-$('newRoomButton').addEventListener('click', () => { setRoom(randomRoom()); $('pasteSubject').focus(); });
+$('newRoomButton').addEventListener('click', () => { if (setRoom(randomRoom())) $('pasteSubject').focus(); });
 
 async function copyRoom(value, message) {
   try {
@@ -94,8 +107,7 @@ $('joinRoomForm').addEventListener('submit', (event) => {
   event.preventDefault();
   const value = readRoom($('joinRoomInput').value);
   if (!value) { notice('Masukkan kode 6 angka atau tautan ruang.', true); $('joinRoomInput').focus(); return; }
-  setRoom(value);
-  $('pasteSubject').focus();
+  if (setRoom(value)) $('pasteSubject').focus();
 });
 
 async function api(method, path = '', body, { signal, roomValue = room, ifNoneMatch = '' } = {}) {
@@ -154,7 +166,7 @@ function renderNotes(notes) {
       try {
         await api('DELETE', `/${note.id}`, undefined, { roomValue: noteRoom });
         if (noteRoom === room) { etag = ''; await poll(); }
-      } catch (error) { notice(error.message, true); remove.disabled = false; }
+      } catch (error) { if (noteRoom === room) notice(error.message, true); remove.disabled = false; }
     });
     if (note.text) actions.append(copy);
     actions.append(remove); top.append(heading, actions);
@@ -175,9 +187,10 @@ function renderNotes(notes) {
         download.disabled = true;
         try {
           const { payload } = await api('GET', `/files/${note.id}/download`, undefined, { roomValue: fileRoom });
+          if (fileRoom !== room) return;
           const link = document.createElement('a'); link.href = payload.url; link.download = payload.fileName; link.rel = 'noopener';
           document.body.append(link); link.click(); link.remove();
-        } catch (error) { notice(error.message, true); }
+        } catch (error) { if (fileRoom === room) notice(error.message, true); }
         finally { download.disabled = false; }
       });
       attachment.append(info, download); article.append(attachment);
@@ -261,7 +274,9 @@ $('pasteForm').addEventListener('submit', async (event) => {
   const currentRevision = revision;
   const file = selectedFile;
   let pendingFileId = '';
-  publishing = true;
+  const controller = new AbortController();
+  const signal = (timeout) => AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);
+  publishing = controller;
   $('publishPasteButton').disabled = true;
   notice();
   $('chooseFileButton').disabled = true; $('pasteFile').disabled = true; $('clearFileButton').disabled = true;
@@ -269,17 +284,19 @@ $('pasteForm').addEventListener('submit', async (event) => {
     const body = { text, subject: $('pasteSubject').value.trim(), ttlSeconds: Number($('pasteExpiry').value) };
     $('publishLabel').textContent = file ? 'Menyiapkan…' : 'Mengirim…';
     if (file) {
-      const { payload } = await api('POST', '/files', { ...body, fileName: file.name, fileSize: file.size }, { roomValue: currentRoom, signal: AbortSignal.timeout(25_000) });
+      const { payload } = await api('POST', '/files', { ...body, fileName: file.name, fileSize: file.size }, { roomValue: currentRoom, signal: signal(25_000) });
       pendingFileId = payload.noteId;
+      controller.signal.throwIfAborted();
       $('publishLabel').textContent = 'Mengunggah…';
       const uploaded = await fetch(payload.uploadUrl, { method: 'PUT', headers: { 'content-type': payload.contentType, 'x-upsert': 'false', 'cache-control': '0' },
-        body: file, credentials: 'omit', signal: AbortSignal.timeout(120_000) });
+        body: file, credentials: 'omit', signal: signal(120_000) });
       if (!uploaded.ok) throw new Error('Unggahan belum berhasil. Coba lagi.');
+      controller.signal.throwIfAborted();
       $('publishLabel').textContent = 'Menyimpan…';
-      await api('POST', `/files/${pendingFileId}/complete`, undefined, { roomValue: currentRoom, signal: AbortSignal.timeout(25_000) });
+      await api('POST', `/files/${pendingFileId}/complete`, undefined, { roomValue: currentRoom, signal: signal(25_000) });
       pendingFileId = '';
     } else {
-      await api('POST', '', body, { roomValue: currentRoom, signal: AbortSignal.timeout(18_000) });
+      await api('POST', '', body, { roomValue: currentRoom, signal: signal(18_000) });
     }
     if (currentRevision !== revision) return;
     $('pasteInput').value = '';
@@ -294,9 +311,11 @@ $('pasteForm').addEventListener('submit', async (event) => {
     if (currentRevision === revision) notice(error.message, true);
   }
   finally {
-    publishing = false; $('publishLabel').textContent = 'Kirim memo';
-    $('chooseFileButton').disabled = !room; $('pasteFile').disabled = !room; $('clearFileButton').disabled = false;
-    updateSize();
+    if (publishing === controller) {
+      publishing = null; $('publishLabel').textContent = 'Kirim memo';
+      $('chooseFileButton').disabled = !room; $('pasteFile').disabled = !room; $('clearFileButton').disabled = false;
+      updateSize();
+    }
   }
 });
 
@@ -310,7 +329,7 @@ window.addEventListener('hashchange', () => {
   if (value && value !== room) setRoom(value);
   else if (!value) notice('Kode pada tautan tidak lengkap. Masukkan kode 6 angka dari perangkat satunya.', true);
 });
-window.addEventListener('pagehide', () => { active = false; clearTimeout(timer); pendingPoll?.abort(); });
+window.addEventListener('pagehide', () => { active = false; clearTimeout(timer); pendingPoll?.abort(); publishing?.abort(); });
 window.addEventListener('pageshow', () => { active = true; poll(); });
 document.body.classList.toggle('paste-page', location.pathname.replace(/\/$/, '') !== '/chat');
 if (location.pathname.replace(/\/$/, '') === '/chat') {

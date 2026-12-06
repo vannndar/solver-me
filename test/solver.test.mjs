@@ -125,7 +125,7 @@ test('real Classic screenshot detects the whole board rather than a crop shifted
 });
 
 test('legacy room links preserve the fragment and move to /paste without server transmission', () => {
-  const script=readFileSync(new URL('../web/solver.mjs',import.meta.url),'utf8').replace(/^import .*;\n/gm,'');
+  const script=readFileSync(new URL('../web/solver.mjs',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'');
   let target;
   vm.runInNewContext(script,{URLSearchParams,location:{pathname:'/',hash:'#r=abcdefghijklmnopqrstuv',replace:value=>{target=value;}}});
   assert.equal(target,'/paste#r=abcdefghijklmnopqrstuv');
