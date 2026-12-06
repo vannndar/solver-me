@@ -1,4 +1,3 @@
-
 <!doctype html>
 <html lang="id">
 <head>
@@ -20,89 +19,100 @@
   </div></header>
 
   <main id="main" class="solver">
-    <h1>Block Blast Solver</h1>
-    <p class="lead">Cari urutan penempatan untuk balok yang tersisa.</p>
-    <section class="workspace" aria-label="Papan dan balok">
-      <div class="input-tabs">
-        <button type="button" id="dropZone">Screenshot</button>
-        <button type="button" id="manualButton">Isi manual</button>
-      </div>
-      <div class="section-row">
-        <h2>Papan 8 × 8</h2>
-        <div class="tools" aria-label="Riwayat edit">
-          <button type="button" id="undo" aria-label="Urungkan" title="Urungkan" disabled>↶</button>
-          <button type="button" id="redo" aria-label="Ulangi" title="Ulangi" disabled>↷</button>
-          <button type="button" id="clearBoard">Reset</button>
-        </div>
-      </div>
-      <div id="board" class="game-board" role="group" aria-label="Editor papan 8 kali 8"></div>
-      <section id="results" aria-label="Rekomendasi" hidden>
-        <div id="stepBar">
-          <button type="button" id="previousStep" aria-label="Langkah sebelumnya">‹</button>
-          <div><strong id="previewLabel" tabindex="-1" aria-live="polite"></strong><p id="stepDetail" class="muted"></p></div>
-          <button type="button" id="nextStep" aria-label="Langkah berikutnya">›</button>
-        </div>
-        <p id="resultSummary" class="status"></p>
-        <div class="result-actions">
-          <button type="button" id="finalPreview" class="quiet">Lihat papan akhir</button>
-          <button type="button" id="editButton" class="quiet">Edit input</button>
-        </div>
-      </section>
-      <div class="section-row">
-        <h2>Balok tersisa</h2>
-        <button type="button" id="exampleButton" class="quiet">Coba contoh</button>
-      </div>
-      <div id="pieceSlots" class="piece-slots"></div>
-      <button type="button" id="solveButton" class="primary wide">Cari langkah terbaik</button>
-      <button type="button" id="cancelButton" class="primary wide" hidden>Hentikan</button>
-      <button type="button" id="useFinalBoard" class="primary wide" hidden>Lanjut dari papan akhir</button>
-      <details class="advanced">
-        <summary>Opsi solver</summary>
-        <label for="comboChance">Sisa kesempatan combo</label>
-        <select id="comboChance" aria-describedby="comboHint"><option value="3">3 kali</option><option value="2">2 kali</option><option value="1">1 kali</option></select>
-        <p id="comboHint" class="muted"></p>
-      </details>
-      <p id="solveNotice" class="status" role="status" hidden></p>
-    </section>
-    <p class="local-note">Gambar diproses di perangkatmu.</p>
-  </main>
-
-  <dialog id="pieceDialog" class="piece-dialog" aria-labelledby="pieceTitle">
-    <form method="dialog" class="dialog-heading"><h2 id="pieceTitle">Edit bentuk balok</h2><button aria-label="Tutup editor">Tutup</button></form>
-    <div id="pieceEditors"></div>
-  </dialog>
-
-  <dialog id="reviewDialog" aria-labelledby="reviewTitle">
-    <form method="dialog" class="dialog-heading"><h2 id="reviewTitle">Periksa screenshot</h2><button aria-label="Batalkan peninjauan">Batal</button></form>
-    <label class="upload-label">Pilih PNG, JPEG, atau WebP hingga 15 MiB <input id="screenshotInput" type="file" accept="image/png,image/jpeg,image/webp"></label>
-    <p id="imageName" class="muted" hidden></p>
-    <p id="imageNotice" class="status" role="status" hidden></p>
-    <div id="imageWorkspace" class="review-grid" hidden>
-      <div>
-        <canvas id="imageCanvas" aria-label="Screenshot untuk menentukan bagian yang dibaca"></canvas>
-        <details class="advanced">
-          <summary>Atur area pembacaan</summary>
-          <label for="cropTarget">Area</label>
-          <select id="cropTarget"><option value="board">Papan</option><option value="0">Balok 1</option><option value="1">Balok 2</option><option value="2">Balok 3</option></select>
-          <p class="muted">Seret area pada gambar atau isi koordinat piksel.</p>
-          <form id="cropForm" class="crop-form">
-            <label>X <input name="x" type="number" min="0" value="0" required></label>
-            <label>Y <input name="y" type="number" min="0" value="0" required></label>
-            <label>Lebar <input name="width" type="number" min="12" value="12" required></label>
-            <label>Tinggi <input name="height" type="number" min="12" value="12" required></label>
-            <button type="submit">Baca area</button>
-          </form>
-        </details>
-      </div>
-      <div>
-        <h3>Papan dan balok terdeteksi</h3>
-        <div id="reviewBoard" class="game-board" role="img" aria-label="Papan terdeteksi"></div>
-        <div id="reviewPieces" class="piece-slots" aria-label="Balok terdeteksi"></div>
-        <p class="muted">Setelah diterapkan, ketuk sel atau slot untuk mengoreksi hasil.</p>
-      </div>
+    <div class="solver-heading">
+      <h1>Block Blast Solver</h1>
+      <button type="button" id="dropZone" class="screenshot-button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 6h16v12H4zM8 14l3-3 3 3 2-2 4 4M8 9h.01"/></svg>Upload screenshot</button>
+      <input id="screenshotInput" type="file" accept="image/png,image/jpeg,image/webp" hidden>
     </div>
-    <button type="button" id="applyImage" class="primary wide" disabled>Terapkan ke papan</button>
-  </dialog>
+    <div id="solverWorkspace" class="workspace">
+      <section class="board-panel" aria-labelledby="boardTitle">
+        <div class="section-row">
+          <h2 id="boardTitle">Papan 8 × 8</h2>
+          <div class="tools" aria-label="Riwayat edit">
+            <button type="button" id="undo" aria-label="Urungkan" title="Urungkan" disabled>↶</button>
+            <button type="button" id="redo" aria-label="Ulangi" title="Ulangi" disabled>↷</button>
+            <button type="button" id="clearBoard">Reset</button>
+          </div>
+        </div>
+        <div id="board" class="game-board" role="group" aria-label="Editor papan 8 kali 8"></div>
+        <section id="results" aria-label="Rekomendasi" hidden>
+          <div id="stepBar">
+            <button type="button" id="previousStep" aria-label="Langkah sebelumnya">‹</button>
+            <div><strong id="previewLabel" tabindex="-1" aria-live="polite"></strong><p id="stepDetail" class="muted"></p></div>
+            <button type="button" id="nextStep" aria-label="Langkah berikutnya">›</button>
+          </div>
+          <p id="resultSummary" class="status"></p>
+          <div class="result-actions">
+            <button type="button" id="finalPreview" class="quiet">Lihat papan akhir</button>
+            <button type="button" id="editButton" class="quiet">Edit papan</button>
+          </div>
+        </section>
+      </section>
+
+      <section class="piece-panel" aria-labelledby="piecesTitle">
+        <div class="section-row">
+          <h2 id="piecesTitle">Balok tersisa</h2>
+          <button type="button" id="exampleButton" class="quiet">Coba contoh</button>
+        </div>
+        <div id="pieceSlots" class="piece-slots" role="group" aria-label="Slot balok"></div>
+        <p id="pieceTarget" class="piece-target" aria-live="polite"></p>
+        <div id="piecePresets" class="piece-presets" role="group" aria-label="Preset bentuk balok"></div>
+        <div id="pieceEditors" class="custom-editor">
+          <div><h3>Bentuk sendiri</h3><span class="muted">Tap atau seret pada grid.</span></div>
+          <div id="pieceGrid" class="piece-grid" role="group" aria-label="Editor bentuk balok"></div>
+          <button id="clearPiece" type="button" class="quiet">Hapus</button>
+        </div>
+        <div class="solve-actions">
+          <button type="button" id="solveButton" class="primary wide">Cari langkah terbaik</button>
+          <button type="button" id="cancelButton" class="primary wide" hidden>Hentikan</button>
+          <button type="button" id="useFinalBoard" class="primary wide" hidden>Lanjut dari papan akhir</button>
+        </div>
+        <p id="solveNotice" class="status" role="status" hidden></p>
+        <details class="advanced">
+          <summary>Opsi solver</summary>
+          <label for="comboChance">Sisa kesempatan combo</label>
+          <select id="comboChance" aria-describedby="comboHint"><option value="3">3 kali</option><option value="2">2 kali</option><option value="1">1 kali</option></select>
+          <p id="comboHint" class="muted"></p>
+        </details>
+      </section>
+    </div>
+
+    <section id="reviewPanel" class="review-panel" aria-labelledby="reviewTitle" hidden>
+      <div class="review-heading">
+        <div><h2 id="reviewTitle" tabindex="-1">Review screenshot</h2><p id="imageName" class="muted" hidden></p></div>
+        <div class="tools">
+          <button id="replaceImage" type="button">Ganti gambar</button>
+          <button id="cancelReview" type="button">Batal</button>
+        </div>
+      </div>
+      <p id="imageNotice" class="status" role="status" hidden></p>
+      <div id="imageWorkspace" class="review-grid" hidden>
+        <figure class="review-source">
+          <figcaption>Screenshot</figcaption>
+          <div class="canvas-area"><canvas id="imageCanvas" aria-label="Screenshot untuk menentukan bagian yang dibaca"></canvas></div>
+          <details class="advanced">
+            <summary>Crop area</summary>
+            <label for="cropTarget">Area</label>
+            <select id="cropTarget"><option value="board">Papan</option><option value="0">Balok 1</option><option value="1">Balok 2</option><option value="2">Balok 3</option></select>
+            <p class="muted">Seret area pada screenshot atau isi koordinat piksel.</p>
+            <form id="cropForm" class="crop-form">
+              <label>X <input name="x" type="number" min="0" value="0" required></label>
+              <label>Y <input name="y" type="number" min="0" value="0" required></label>
+              <label>Lebar <input name="width" type="number" min="12" value="12" required></label>
+              <label>Tinggi <input name="height" type="number" min="12" value="12" required></label>
+              <button type="submit">Baca area</button>
+            </form>
+          </details>
+        </figure>
+        <section class="review-result">
+          <h3>Papan terdeteksi</h3>
+          <div id="reviewBoard" class="game-board" role="img" aria-label="Papan terdeteksi"></div>
+          <div id="reviewPieces" class="piece-slots" aria-label="Balok terdeteksi"></div>
+          <div class="review-actions"><button type="button" id="applyImage" class="primary" disabled>Gunakan papan ini</button></div>
+        </section>
+      </div>
+    </section>
+  </main>
   <noscript><p>Aktifkan JavaScript untuk memakai Block Blast Solver.</p></noscript>
 </body>
 </html>

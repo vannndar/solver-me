@@ -19,6 +19,7 @@ test('serves distinct tool pages and assets without private cookies or third-par
     assert.doesNotMatch(source, /sb_secret_|UPSTREAM_API_KEY|RELAY_API_KEY/);
     if (marker) {
       assert(source.includes(marker));
+      assert.match(source, /<html\b[^>]*\bdata-assets="\/static\/[a-f0-9]{20}"/);
       assert.doesNotMatch(source, /<script[^>]+src="https?:/);
       assert.equal((source.match(/class="site-header"/g) || []).length, 1);
     }

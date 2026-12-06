@@ -1,43 +1,96 @@
 
-.paste { width: min(100% - 24px, 720px); margin: 28px auto 40px; }
-.join-panel, .paste-composer, .room-strip { padding: 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
-.join-panel { max-width: 470px; }
-.join-row, .room-actions, .compose-actions, .memo-heading, .share-line, .selected-file { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.join-row { margin-top: 6px; }
-.join-row input { flex: 1; min-width: 140px; }
-.join-panel > button { margin-top: 8px; }
-#pasteNotice { margin: 10px 0; }
-.room-strip { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
-.room-strip h2 { font-size: 15px; }
-#pasteSyncStatus { font-size: 13px; }
-.room-menu { position: absolute; right: 0; z-index: 1; display: grid; gap: 4px; background: var(--surface); padding: 8px; border: 1px solid var(--border); border-radius: 8px; min-width: 230px; }
-#roomMenu { position: relative; }
-#roomMenu summary { padding: 10px 4px; }
-.paste-composer textarea { display: block; margin-top: 6px; }
-.paste-composer details { margin: 6px 0; }
-.paste-composer details label { display: block; }
-.paste-composer details summary { padding: 9px 0; }
-.paste-composer input:not([type=file]), #pasteSearch { width: 100%; }
-.compose-actions { padding-top: 8px; }
-.compose-actions label { font-size: 13px; }
-.compose-actions .primary { margin-left: auto; }
-.selected-file { justify-content: space-between; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
-.memo-heading { justify-content: space-between; margin-top: 13px; }
-#pasteSearch { display: block; margin: 5px 0 12px; }
-.memo-list { border-top: 1px solid var(--border); }
-.paste-empty, .memo { padding: 12px 1px; border-bottom: 1px solid var(--border); }
-.memo p { white-space: pre-wrap; overflow-wrap: anywhere; }
-.memo h3, .memo small { overflow-wrap: anywhere; }
-.memo-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-.memo small, .memo-actions button { font-size: 13px; }
-.memo-actions summary { padding: 10px 4px; min-height: 44px; }
+body { --paste-accent: #c5b4ff; --paste-ink: #24164a; }
+.paste { width: min(calc(100% - 64px), 1320px); min-height: calc(100dvh - 65px); margin: 0 auto; padding: clamp(20px, 3.6vw, 46px) 0 48px; }
+.paste h1 { font-size: clamp(29px, 4vw, 46px); }
+.paste > .lead { font-size: 16px; margin-bottom: clamp(18px, 3vw, 32px); }
+.paste button.primary, #shareDialog button.primary {
+  background: var(--paste-accent); color: var(--paste-ink); border-color: transparent; font-weight: 750;
+}
+.join-panel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(12px, 2vw, 24px); }
+.entry-card {
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: end; gap: 8px;
+  min-width: 0; min-height: clamp(250px, 47dvh, 430px); padding: clamp(18px, 3.5vw, 48px);
+  border-radius: 15px; border: 1px solid var(--border); background: var(--surface);
+}
+.entry-create { background: color-mix(in srgb, var(--surface) 92%, var(--paste-accent)); }
+.entry-card h2 { font-size: clamp(23px, 2.9vw, 36px); line-height: 1.15; letter-spacing: -.035em; }
+.entry-card p, .entry-card label { color: var(--muted); }
+.entry-icon { width: 43px; height: 43px; color: var(--paste-accent); margin-bottom: auto; }
+:root[data-theme=light] .entry-icon { color: #5737a5; }
+.entry-card > button, .join-row { margin-top: 8px; }
+.join-row, .room-info, .room-actions, .compose-actions, .send-row, .memo-heading, .share-line, .share-actions {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0;
+}
+.join-row { width: 100%; }
+.join-row input { flex: 1 1 160px; min-height: 46px; }
+.join-row button, .entry-card > button { min-height: 46px; }
+.room-strip, .paste-composer, .memo-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.room-strip { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; margin-bottom: 14px; flex-wrap: wrap; }
+.room-info { gap: 8px 12px; }
+.room-info h2 { font-size: 14px; }
+#pasteSyncStatus { font-size: 12px; }
+.room-code { display: inline-flex; align-items: center; min-width: 88px; justify-content: space-between; gap: 6px; font: 750 20px ui-monospace,monospace; white-space: nowrap; }
+.room-code:not(:disabled) { border-color: var(--paste-accent); }
+.room-code svg { width: 16px; height: 16px; }
+.room-code:disabled svg { display: none; }
+.share-button { background: var(--paste-accent); color: var(--paste-ink); border-color: transparent; font-weight: 660; }
+.share-button:hover { background: #d5c9ff; }
+.danger-button { color: var(--error); border-color: var(--border); background: transparent; }
+#pasteNotice { margin: 10px 0; border-left: 2px solid var(--paste-accent); padding: 7px 10px; background: var(--surface); }
+#pasteNotice.error { border-color: var(--error); }
+
+.room-columns { display: grid; grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr); gap: clamp(12px, 2vw, 24px); align-items: start; }
+.paste-composer, .memo-panel { min-width: 0; padding: clamp(12px, 2vw, 22px); }
+.paste-composer h2, .memo-heading h2 { font-size: clamp(17px, 2vw, 22px); }
+.paste-composer > label { display: block; margin: 13px 0 5px; font-size: 14px; font-weight: 600; }
+.paste-composer > label .muted { font-weight: 400; }
+.paste-composer textarea, .paste-composer > input:not([hidden]) { display: block; width: 100%; }
+.paste-composer textarea { min-height: 165px; }
+.compose-actions { padding-top: 12px; gap: 8px 12px; }
+.compose-actions label { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+#chooseFileButton { border-color: var(--border); background: var(--raised); }
+.send-row { justify-content: flex-end; margin-top: 12px; }
+.send-row small { margin-right: auto; }
+.selected-files { list-style: none; margin: 10px 0 0; padding: 0; }
+.selected-files li { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.selected-files button { white-space: nowrap; }
+
+.memo-heading { justify-content: space-between; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+#pasteSearch { flex: 0 1 210px; max-width: 100%; min-height: 42px; }
+.memo-list { min-width: 0; }
+.paste-empty { padding: 18px 0 7px; }
+.memo { padding: 11px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.memo-head, .memo-actions, .memo-files li { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.memo-head { align-items: flex-start; }
+.memo-head h3 { margin: 2px 0; font-size: 16px; }
+.memo-head small { display: block; font-size: 12px; }
+.memo-actions { flex-wrap: wrap; justify-content: end; }
+.memo-actions button, .memo-files button, .memo-expand { min-height: 38px; font-size: 13px; padding: 4px 7px; }
+.memo-actions .delete-memo { color: var(--error); }
+.memo p { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 8px; }
+.memo-expand { margin-top: 6px; }
+.memo-files { list-style: none; padding: 0; margin: 8px 0 0; }
+.memo-files li { border-top: 1px solid var(--border); }
+.memo-files span { min-width: 0; }
 #moreNotes { margin-top: 10px; }
-#shareDialog { max-width: 400px; }
-.share-line { justify-content: space-between; margin: 8px 0; }
-#pairingCode { font-size: 22px; font-variant-numeric: tabular-nums; letter-spacing: .05em; }
-#shareLinkField { width: 100%; }
+#shareDialog { max-width: 420px; }
+.share-line { margin: 8px 0; }
+.share-line input { min-width: 120px; flex: 1; }
+.share-actions { justify-content: space-between; margin-top: 10px; }
 #shareQR { display: block; margin: 12px auto; max-width: 100%; image-rendering: pixelated; }
-@media (max-width: 430px) {
-  .paste { margin-top: 18px; }
-  .compose-actions .primary { margin-left: 0; flex: 1 0 55%; }
+
+@media (max-width: 850px) {
+  .paste { width: calc(100% - 28px); }
+  .room-columns { grid-template-columns: minmax(0,1fr); }
+  .paste-composer textarea { min-height: 125px; }
+}
+@media (max-width: 580px) {
+  .join-panel { grid-template-columns: minmax(0,1fr); }
+  .entry-card { min-height: auto; padding: 16px; }
+  .entry-icon { width: 30px; height: 30px; margin-bottom: 0; }
+  .entry-card > button { width: 100%; }
+  .room-strip { padding: 10px; }
+  .room-actions { width: 100%; }
+  .room-actions button { flex: 1; padding-inline: 6px; }
+  #pasteSearch { flex: 1 0 140px; }
 }

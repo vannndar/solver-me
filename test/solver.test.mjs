@@ -162,7 +162,18 @@ test('solver UI reuses the edit board for legal results, supports undo, and disc
   };
   try {
     window.eval(script);
-    assert.equal(get('board').children.length,64); assert.equal(get('pieceEditors').querySelectorAll('.piece-cell').length,75);
+    assert.equal(get('board').children.length,64);
+    assert.equal(get('pieceGrid').querySelectorAll('.piece-cell').length,25);
+    assert.equal(get('pieceDialog'),null);
+    get('piecePresets').querySelector('[data-preset="h3"]').click();
+    assert.equal(get('slot0').querySelectorAll('.filled').length,3);
+    assert.equal(get('slot1').getAttribute('aria-pressed'),'true');
+    get('piecePresets').querySelector('[data-preset="v2"]').click();
+    assert.equal(get('slot1').querySelectorAll('.filled').length,2);
+    assert.equal(get('slot2').getAttribute('aria-pressed'),'true');
+    get('slot0').click();
+    assert.equal(get('pieceGrid').querySelectorAll('.filled').length,3);
+    get('clearBoard').click();
     assert.equal(get('comboChance').value,'3');
     get('solveButton').click(); assert.match(get('solveNotice').textContent,/sedikitnya satu balok/);
     get('exampleButton').click(); get('solveButton').click();

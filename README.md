@@ -4,7 +4,7 @@
 Solver.me memakai Node.js 24 di Vercel dan Supabase untuk Auth, Postgres, dan Storage.
 
 - **Block Blast** di / menghitung penempatan legal di perangkat pengguna. Pilih preset atau gambar bentuk secara manual. Screenshot PNG, JPEG, atau WebP hingga 15 MiB diproses dengan Web Worker, bisa dikoreksi, lalu diterapkan ke papan. Jalankan langkah pada papan yang sama dan lanjutkan dari hasil akhir. Analisis giliran berikutnya bergantung pada skenario simulasi.
-- **Papan Teks** di /paste memindahkan memo hingga 1 MB UTF-8 dan satu file hingga 5 MB per memo. Buat ruang, bagikan kode lima menit atau QR/tautan sekali pakai, lalu pilih waktu kedaluwarsa memo. Ruang berlaku tujuh hari. Pembuat ruang dapat mencabut akses perangkat. Kode dan tautan ruang lama dinonaktifkan.
+- **Papan Teks** di /paste memindahkan memo hingga 1 MB UTF-8 dan hingga lima file, masing-masing maksimal 5 MB per memo. Buat ruang, bagikan kode lima menit atau QR/tautan sekali pakai, lalu pilih waktu kedaluwarsa memo (10 menit, 1 jam, 4 jam, atau 24 jam). Ruang berlaku tujuh hari. Pembuat ruang dapat mencabut akses perangkat. Kode dan tautan ruang lama dinonaktifkan.
 - **Chat AI** di /chat memerlukan akun Supabase milik pemilik. Riwayat, cabang, preferensi, dan ekspor hanya tersedia setelah verifikasi UUID. Model, penalaran, dan composer muncul saat katalog model terverifikasi. Build ini menampilkan **Akun Codex belum terhubung** karena persetujuan akses hosted dan registrasi client belum tersedia.
 
 ## Pengembangan
@@ -37,7 +37,7 @@ Buat secret pairing dengan perintah berikut dan simpan hasilnya di secret manage
 
 ## Supabase dan Preview Vercel
 
-1. Pilih proyek Supabase test yang terpisah dari produksi. Cadangkan database sebelum rollout produksi. Terapkan migrasi dalam folder supabase/migrations secara berurutan ke database yang dituju. Dua migrasi 20261206 menambahkan akses Papan Teks dan tabel chat. Periksa target sebelum menjalankan perintah Supabase CLI.
+1. Pilih proyek Supabase test yang terpisah dari produksi. Cadangkan database sebelum rollout produksi. Terapkan migrasi dalam folder supabase/migrations secara berurutan ke database yang dituju. Migrasi 20261206 menambahkan akses Papan Teks dan tabel chat. Migrasi 202612070001 menambahkan beberapa lampiran per memo dan waktu kedaluwarsa 4 jam. Periksa target sebelum menjalankan perintah Supabase CLI.
 2. Di Supabase Auth, nonaktifkan pendaftaran publik dan buat satu akun email/kata sandi secara administratif. Ambil UUID dari daftar pengguna. Provision singleton dengan SQL berikut menggunakan akun administrasi database. Ganti UUID contoh dengan UUID pemilik yang akan memakai lingkungan tersebut.
 
        insert into chat_private.owner (singleton, user_id)
