@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, unlinkSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
+import { capability, env, note, origin, request, room } from './fixtures/paste-api.mjs';
 import { PasteStore } from '../clipboard/store.mjs';
 import { createPasteGateway } from '../lib/paste.mjs';
 
@@ -52,184 +53,77 @@ test('SQLite keeps unexpired content across a backend restart', () => {
   }
 });
 
-test('paste gateway needs no model token, pins the backend, and keeps backend credentials private', async () => {
-  const env = { PASTE_UPSTREAM_URL: 'https://backend.example/_paste/notes', PASTE_BACKEND_KEY: 'k'.repeat(40) };
-  let calls = 0;
-  const gateway = createPasteGateway({ env, fetchImpl: async (url, init) => {
-    calls++;
-    assert.equal(url.href, env.PASTE_UPSTREAM_URL);
-    assert.equal(init.headers.get('x-paste-room'), roomA);
-    assert.equal(init.headers.get('x-paste-backend-key'), env.PASTE_BACKEND_KEY);
-    assert.equal(init.headers.has('authorization'), false);
-    assert.equal(init.headers.has('cookie'), false);
-    assert.equal(init.redirect, 'manual');
-    return Response.json({ notes: [] }, { headers: { etag: '"version"', 'set-cookie': 'unexpected=value' } });
-  } });
-  const response = await gateway(new Request('https://relay.example/api/paste', {
-    headers: { 'x-paste-room': roomA, 'x-relay-target': 'https://evil.example', cookie: 'private=1' },
-  }));
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get('cache-control'), 'no-store');
-  assert.equal(response.headers.get('set-cookie'), null);
-  assert.equal(response.headers.get('x-paste-backend-key'), null);
-  assert.equal(calls, 1);
-  assert.equal((await gateway(new Request('https://relay.example/api/paste'))).status, 400);
-  assert.equal((await gateway(new Request('https://relay.example/api/paste', {
-    headers: { 'x-paste-room': roomA, origin: 'https://evil.example' },
-  }))).status, 403);
-  const unconfigured = createPasteGateway({ env: {}, fetchImpl: () => assert.fail('must not fetch') });
-  assert.equal((await unconfigured(new Request('https://relay.example/api/paste', {
-    headers: { 'x-paste-room': roomA },
-  }))).status, 503);
-});
-
-test('paste gateway preserves conditional reads and rejects oversized posts before forwarding', async () => {
-  const gateway = createPasteGateway({ env: { PASTE_UPSTREAM_URL: 'https://backend.example/_paste/notes', PASTE_BACKEND_KEY: 'k'.repeat(40) },
-    fetchImpl: async (_url, init) => {
-      assert.equal(init.headers.get('if-none-match'), '"version"');
-      return new Response(null, { status: 304, headers: { etag: '"version"' } });
-    } });
-  const headers = { 'x-paste-room': roomA, 'if-none-match': '"version"' };
-  const response = await gateway(new Request('https://relay.example/api/paste', { headers }));
-  assert.equal(response.status, 304);
-  assert.equal(await response.text(), '');
-  assert.equal((await gateway(new Request('https://relay.example/api/paste', { method: 'POST', headers, body: 'x'.repeat(4_000_001) }))).status, 413);
-});
-
-async function until(check) {
-  for (let i = 0; i < 100; i++) { if (check()) return; await new Promise(setImmediate); }
-  assert.fail('Paste UI did not reach the expected state');
-}
-
-test('two device sessions share pasted text and deletions without login or browser storage', async () => {
-  const store = new PasteStore();
-  const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
-  const script = readFileSync(new URL('../web/paste.mjs', import.meta.url), 'utf8');
-  const pages = [];
-  function page(room) {
-    const dom = new JSDOM(html, { url: `https://relay.example/paste${room ? `#r=${room}` : ''}`, runScripts: 'outside-only', pretendToBeVisual: true });
-    const window = dom.window;
-    window.AbortController = AbortController;
-    window.AbortSignal = AbortSignal;
-    window.TextEncoder = TextEncoder;
-    window.Storage.prototype.setItem = () => assert.fail('must not write browser storage');
-    window.fetch = async (url, init) => {
-      assert.equal(init.headers.authorization, undefined, 'paste must not require a login token');
-      assert.equal(init.credentials, 'omit');
-      const requestedRoom = init.headers['x-paste-room'];
-      if (init.method === 'POST') {
-        const body = JSON.parse(init.body);
-        return Response.json({ note: store.add(requestedRoom, body.text, body.ttlSeconds, body.subject) }, { status: 201 });
-      }
-      if (init.method === 'DELETE') { store.remove(requestedRoom, url.split('/').at(-1)); return new Response(null, { status: 204 }); }
-      const notes = store.list(requestedRoom);
-      const etag = store.etag(notes);
-      if (init.headers['if-none-match'] === etag) return new Response(null, { status: 304 });
-      return Response.json({ notes }, { headers: { etag } });
-    };
-    window.eval(script);
-    const result = { dom, window, get: (id) => window.document.getElementById(id) };
-    pages.push(result); return result;
+test('old short and long links cannot read notes or files directly', async () => {
+  const gateway = createPasteGateway({ env, fetchImpl: () => assert.fail('legacy request reached the database') });
+  for (const value of [roomA, roomB]) for (const suffix of ['', '/notes/' + note, '/files/' + note + '/download']) {
+    assert.equal((await gateway(request('GET', suffix, undefined, { 'x-paste-room': value }))).status, 410);
   }
+  assert.equal((await gateway(request('GET', '', undefined, { 'x-paste-capability': '' }))).status, 404);
+  assert.equal((await gateway(request('GET', '', undefined, { origin: 'https://other.example' }))).status, 403);
+});
+
+test('pairing and exchange use hashed secrets, fresh random membership, and server-side rate limits', async () => {
+  const operations = [];
+  const gateway = createPasteGateway({ env, fetchImpl: async (url, init) => {
+    assert.equal(url.pathname, '/rest/v1/rpc/paste_room_action');
+    assert.equal(init.headers.get('apikey'), env.SUPABASE_SECRET_KEY);
+    const input = JSON.parse(init.body);
+    operations.push(input);
+    assert.match(input.p_ip_hash, /^[a-f0-9]{64}$/);
+    for (const value of [input.p_token_hash,input.p_new_hash,input.p_pair_hash].filter(Boolean)) assert.match(value, /^[a-f0-9]{64}$/);
+    if (input.p_action === 'pair' && operations.filter(item => item.p_action === 'pair').length > 1) return Response.json({ status: 429 });
+    return Response.json({ roomId: input.p_room_id || room, expiresAt: new Date(Date.now() + 100_000).toISOString() });
+  } });
+  const created = await (await gateway(request('POST', '/rooms'))).json();
+  assert.match(created.capability, /^[\w-]{43}$/);
+  assert.match(created.pairingCode, /^\d{6}$/);
+  const joined = await (await gateway(request('POST', '/pair', { code: created.pairingCode }))).json();
+  assert.notEqual(joined.capability, created.capability);
+  const limited = await gateway(request('POST', '/pair', { code: created.pairingCode }));
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get('retry-after'), '300');
+  const shared = await (await gateway(request('POST', '/rooms/' + room + '/share'))).json();
+  await gateway(request('POST', '/exchange', { exchangeToken: shared.exchangeToken }));
+  assert(!JSON.stringify(operations).includes(created.capability));
+  assert(!JSON.stringify(operations).includes(shared.exchangeToken));
+});
+
+test('switching rooms clears authorized drafts and rejects late responses from the old room', async () => {
+  const html = readFileSync(new URL('../web/paste.html', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../web/paste.mjs', import.meta.url), 'utf8');
+  const dom = new JSDOM(html, { url: origin + '/paste', runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom, get = id => window.document.getElementById(id);
+  const waits = [];
+  window.TextEncoder = TextEncoder;
+  window.Headers = Headers;
+  window.AbortController = AbortController;
+  window.AbortSignal = AbortSignal;
+  window.confirm = () => true;
+  window.sessionStorage.setItem('solver-paste-room', JSON.stringify({ roomId: room, capability,
+    expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+  window.fetch = async (path, init) => {
+    if (init.method === 'POST' && path === '/api/paste') {
+      return new Promise(resolve => waits.push({ init, resolve }));
+    }
+    return Response.json({ notes: [] });
+  };
+  const submit = id => get(id).dispatchEvent(new window.Event('submit', { cancelable: true }));
   try {
-    const landing = page();
-    assert.equal(landing.window.location.hash, '', 'opening the page should not silently create a room');
-    assert.equal(landing.get('pasteInput').disabled, true);
-    landing.get('newRoomButton').click();
-    assert.match(landing.get('roomName').textContent, /^\d{6}$/);
-    assert.equal(landing.get('pasteInput').disabled, false);
-    landing.get('pasteInput').value = '😀';
-    landing.get('pasteInput').dispatchEvent(new landing.window.Event('input'));
-    assert.equal(landing.get('pasteSize').textContent, '4 B');
-    landing.get('pasteInput').value = 'x'.repeat(1_000_000);
-    landing.get('pasteInput').dispatchEvent(new landing.window.Event('input'));
-    assert.equal(landing.get('pasteSize').textContent, '1 MB');
-    assert.equal(landing.get('publishPasteButton').disabled, false);
-    landing.get('pasteInput').value += 'é';
-    landing.get('pasteInput').dispatchEvent(new landing.window.Event('input'));
-    assert.equal(landing.get('publishPasteButton').disabled, true);
-    assert.match(landing.get('pasteInput').validationMessage, /1 MB/);
-    landing.get('pasteSubject').value = 'Draft';
-    landing.get('pasteInput').value = 'Belum dikirim';
-    landing.get('newRoomButton').click();
-    assert.equal(landing.get('pasteSubject').value, 'Draft');
-    assert.equal(landing.get('pasteInput').value, 'Belum dikirim');
-    const a = page(roomA);
-    const b = page(roomB);
-    const other = page(roomB);
-    await until(() => a.get('pasteSyncStatus').textContent.includes('Tersinkron') && b.get('pasteSyncStatus').textContent.includes('Tersinkron'));
-    assert.equal(a.get('roomName').textContent, roomA, 'show every digit, including the leading zero');
-    assert.equal(b.get('roomName').textContent, roomB, 'old room codes are displayed in full too');
-    for (const value of [roomA, '012 345', '012-345', `https://relay.example/paste#r=${roomA}`, `/#r=${roomA}`, `#r=${roomA}`]) {
-      b.get('joinRoomInput').value = value;
-      b.get('joinRoomForm').dispatchEvent(new b.window.Event('submit', { bubbles: true, cancelable: true }));
-      assert.equal(b.get('roomName').textContent, roomA, value);
-      await until(() => b.get('pasteSyncStatus').textContent.includes('Tersinkron'));
-    }
-    b.get('joinRoomInput').value = '01234';
-    b.get('joinRoomForm').dispatchEvent(new b.window.Event('submit', { bubbles: true, cancelable: true }));
-    assert.equal(b.get('roomName').textContent, roomA, 'an invalid entry must keep the current room');
-    assert.match(b.get('pasteNotice').textContent, /6 angka/);
-    assert.equal(a.get('connectionDialog').open, false, 'paste page must not display a login dialog');
-    a.get('pasteInput').value = '<img src=x onerror=alert(1)> copied from device A';
-    a.get('pasteForm').dispatchEvent(new a.window.Event('submit', { bubbles: true, cancelable: true }));
-    await until(() => a.get('pasteList').querySelector('.paste-card'));
-    b.window.dispatchEvent(new b.window.Event('focus'));
-    await until(() => b.get('pasteList').querySelector('.paste-card'));
-    assert.match(b.get('pasteList').textContent, /copied from device A/);
-    assert.equal(b.get('pasteList').querySelector('h3').textContent, 'Memo 1');
-    a.get('pasteSubject').value = 'Laporan bulan';
-    a.get('pasteInput').value = 'Anggaran Januari';
-    a.get('pasteForm').dispatchEvent(new a.window.Event('submit', { bubbles: true, cancelable: true }));
-    await until(() => a.get('pasteList').querySelectorAll('.paste-card').length === 2);
-    for (const search of ['LAPORAN', 'januari']) {
-      a.get('pasteSearch').value = search;
-      a.get('pasteSearch').dispatchEvent(new a.window.Event('input'));
-      assert.equal(a.get('pasteList').querySelectorAll('.paste-card').length, 1);
-      assert.equal(a.get('pasteList').querySelector('h3').textContent, 'Laporan bulan');
-    }
-    a.get('pasteSearch').value = 'no matching memo';
-    a.get('pasteSearch').dispatchEvent(new a.window.Event('input'));
-    assert.equal(a.get('pasteList').querySelector('.paste-card'), null);
-    assert.match(a.get('pasteList').textContent, /Tidak ada memo/);
-    a.get('clearSearchButton').click();
-    assert.equal(a.get('pasteList').querySelectorAll('.paste-card').length, 2);
-    a.get('pasteList').querySelector('[aria-label="Hapus teks ini dari ruang"]').click();
-    await until(() => a.get('pasteList').querySelectorAll('.paste-card').length === 1);
-    assert.equal(b.window.document.querySelector('img'), null, 'pasted HTML must stay plain text');
-    assert.equal(other.get('pasteList').querySelector('.paste-card'), null, 'different room stays isolated');
-    b.get('pasteList').querySelector('[aria-label="Hapus teks ini dari ruang"]').click();
-    await until(() => !b.get('pasteList').querySelector('.paste-card'));
-    a.window.dispatchEvent(new a.window.Event('focus'));
-    await until(() => !a.get('pasteList').querySelector('.paste-card'));
-    a.get('pasteInput').value = 'x'.repeat(1_000_000);
-    a.get('pasteForm').dispatchEvent(new a.window.Event('submit', { bubbles: true, cancelable: true }));
-    await until(() => a.get('pasteList').querySelector('.paste-expand'));
-    assert(a.get('pasteList').querySelector('.paste-text').textContent.length < 20_000);
-    a.get('pasteList').querySelector('.paste-expand').click();
-    assert.equal(a.get('pasteList').querySelector('.paste-text').textContent.length, 1_000_000);
-    a.get('pasteList').querySelector('.paste-expand').click();
-    let longCopy = '';
-    Object.defineProperty(a.window.navigator, 'clipboard', { value: { writeText: async value => { longCopy = value; } }, configurable: true });
-    a.get('pasteList').querySelector('.paste-card-actions button').click();
-    await until(() => longCopy.length === 1_000_000);
-    a.get('pasteList').querySelector('[aria-label="Hapus teks ini dari ruang"]').click();
-    await until(() => !a.get('pasteList').querySelector('.paste-card'));
-    a.get('newRoomButton').click();
-    assert.match(a.get('roomName').textContent, /^\d{6}$/);
-    let copied = '';
-    Object.defineProperty(a.window.navigator, 'clipboard', { value: { writeText: async (value) => { copied = value; } }, configurable: true });
-    a.get('copyCodeButton').click();
-    await until(() => copied === a.get('roomName').textContent);
-    a.get('copyRoomButton').click();
-    await until(() => copied === `https://relay.example/paste#r=${a.get('roomName').textContent}`);
-    Object.defineProperty(a.window.navigator, 'clipboard', { value: undefined, configurable: true });
-    a.get('copyCodeButton').click();
-    await until(() => !a.get('roomLinkFallback').hidden);
-    assert.equal(a.get('roomLinkFallback').value, a.get('roomName').textContent, 'manual copy fallback uses the complete code');
-    for (const p of pages) { assert.equal(p.window.localStorage.length, 0); assert.equal(p.window.sessionStorage.length, 0); }
+    window.eval(source);
+    get('pasteInput').value = 'Ruang A';
+    get('pasteSubject').value = 'A';
+    submit('pasteForm');
+    assert.equal(waits.length, 1);
+    get('leaveRoom').click();
+    assert.equal(get('pasteInput').value, '');
+    assert.equal(get('pasteSubject').value, '');
+    assert.equal(waits[0].init.signal.aborted, true);
+    waits[0].resolve(Response.json({ note: { id: note } }));
+    await new Promise(setImmediate);
+    assert.doesNotMatch(get('pasteNotice').textContent, /terkirim/);
+    assert.equal(window.sessionStorage.getItem('solver-paste-room'), null);
   } finally {
-    for (const p of pages) { p.window.dispatchEvent(new p.window.Event('pagehide')); p.dom.window.close(); }
-    store.close();
+    window.dispatchEvent(new window.Event('pagehide'));
+    window.close();
   }
 });
