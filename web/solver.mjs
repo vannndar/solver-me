@@ -376,6 +376,8 @@ function boot() {
     imageWorker?.terminate();
     imageWorker = null; imagePixels = null; detection = null; drag = null;
     $('screenshotInput').value = '';
+    $('imageName').textContent = '';
+    $('imageName').hidden = true;
     $('imageWorkspace').hidden = true;
     $('applyImage').disabled = true;
     canvas.width = canvas.height = 0;
@@ -391,6 +393,8 @@ function boot() {
       return;
     }
     const generation = imageGeneration;
+    $('imageName').textContent = file.name || 'Gambar dari clipboard';
+    $('imageName').hidden = false;
     invalidate();
     notice('imageNotice', 'Membaca gambar di perangkatmu…');
     try {

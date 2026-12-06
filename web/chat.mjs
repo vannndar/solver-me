@@ -55,7 +55,15 @@ function setHistory(open) {
   $('chatHistory').hidden = !open;
   $('chatWorkspace').classList.toggle('history-closed', !open);
   $('historyToggle').setAttribute('aria-expanded', String(open));
-  if ('inert' in $('chatContent')) $('chatContent').inert = open && compact.matches;
+  const modal = open && compact.matches;
+  if ('inert' in $('chatContent')) $('chatContent').inert = modal;
+  if (modal) {
+    $('chatHistory').setAttribute('role', 'dialog');
+    $('chatHistory').setAttribute('aria-modal', 'true');
+  } else {
+    $('chatHistory').removeAttribute('role');
+    $('chatHistory').removeAttribute('aria-modal');
+  }
 }
 function closeHistory(restoreFocus = true) {
   setHistory(false);
@@ -68,6 +76,13 @@ $('historyToggle').addEventListener('click', () => {
 $('closeHistory').addEventListener('click', () => closeHistory());
 $('chatHistory').addEventListener('keydown', event => {
   if (event.key === 'Escape') closeHistory();
+  if (event.key !== 'Tab' || !compact.matches) return;
+  const focusable = [...$('chatHistory').querySelectorAll('button:not([disabled]), input')].filter(control => control.getClientRects().length);
+  const edge = event.shiftKey ? focusable[0] : focusable.at(-1);
+  if (event.target === edge) {
+    event.preventDefault();
+    (event.shiftKey ? focusable.at(-1) : focusable[0]).focus();
+  }
 });
 compact.addEventListener('change', () => setHistory(!compact.matches));
 
