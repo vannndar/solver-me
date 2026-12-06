@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { gunzipSync } from 'node:zlib';
 import vm from 'node:vm';
-import { normalizePiece, canPlace, applyPlacement, solveBoard } from '../web/solver-core.mjs';
+import { advanceCombo, normalizePiece, canPlace, applyPlacement, solveBoard } from '../web/solver-core.mjs';
 import { detectScreenshot, findBoardRect, readBoard, readPiece } from '../web/solver-image.mjs';
 import { createApplication } from '../lib/web.mjs';
 import { enableGridPainting } from '../web/grid-paint.mjs';
@@ -143,18 +143,18 @@ test('routing separates pages, serves worker modules, and preserves relay authen
   assert.equal((await app(new Request('https://solver.example/chat',{method:'POST'}))).status,405);
 });
 
-test('solver UI validates review, computes steps, invalidates edits, and applies the final board locally', async () => {
+test('solver UI reuses the edit board for legal results, supports undo, and discards stale work', async () => {
   const html=readFileSync(new URL('../web/solver.html',import.meta.url),'utf8');
   const script=readFileSync(new URL('../web/solver.mjs',import.meta.url),'utf8')
-    .replace("import { normalizePiece } from './solver-core.mjs';",'const { normalizePiece } = window.testHelpers;')
-    .replace("import { detectScreenshot, readBoard, readPiece } from './solver-image.mjs';",'const { detectScreenshot, readBoard, readPiece } = window.testHelpers;')
+    .replace("import { advanceCombo, applyPlacement, normalizePiece } from './solver-core.mjs';",'const { advanceCombo, applyPlacement, normalizePiece } = window.testHelpers;')
+    .replace("import { readBoard, readPiece } from './solver-image.mjs';",'const { readBoard, readPiece } = window.testHelpers;')
     .replace("import { enableGridPainting } from './grid-paint.mjs';",'const { enableGridPainting } = window.testHelpers;');
   const dom=new JSDOM(html,{url:'https://solver.example/',runScripts:'outside-only',pretendToBeVisual:true});
   const {window}=dom, get=id=>window.document.getElementById(id);
   let active=0,transmissions=0,lastResult=null;
   const requests=[];
   window.fetch=()=>{transmissions++;assert.fail('solver must not upload or request a model');};
-  window.testHelpers={normalizePiece,detectScreenshot,readBoard,readPiece,enableGridPainting};
+  window.testHelpers={advanceCombo,applyPlacement,normalizePiece,readBoard,readPiece,enableGridPainting};
   window.Storage.prototype.setItem=()=>assert.fail('solver must not persist images or boards');
   window.Worker=class {
     constructor(){active++;}
@@ -165,13 +165,15 @@ test('solver UI validates review, computes steps, invalidates edits, and applies
     window.eval(script);
     assert.equal(get('board').children.length,64); assert.equal(get('pieceEditors').querySelectorAll('.piece-cell').length,75);
     assert.equal(get('comboChance').value,'3');
-    get('solveButton').click(); assert.match(get('solveNotice').textContent,/Periksa papan/);
+    get('solveButton').click(); assert.match(get('solveNotice').textContent,/sedikitnya satu balok/);
     get('exampleButton').click(); get('solveButton').click();
     for(let i=0;i<20&&get('results').hidden;i++) await new Promise(setImmediate);
-    assert.equal(get('results').hidden,false); assert.match(get('resultBadge').textContent,/3 \/ 3/); assert.equal(active,0);
+    assert.equal(get('results').hidden,false); assert.match(get('resultSummary').textContent,/3 dari 3/); assert.equal(active,0);
+    assert.equal(get('resultBoard'),null);
+    assert(get('board').querySelector('.next'));
     assert.equal(requests.at(-1).comboRemaining,3);
     get('comboChance').value='1';get('comboChance').dispatchEvent(new window.Event('change'));
-    assert.equal(get('results').hidden,true);assert.equal(get('reviewedInput').checked,true);
+    assert.equal(get('results').hidden,true);
     assert.match(get('comboHint').textContent,/berikutnya harus pecah/);
     get('solveButton').click();
     for(let i=0;i<20&&get('results').hidden;i++)await new Promise(setImmediate);
@@ -181,7 +183,12 @@ test('solver UI validates review, computes steps, invalidates edits, and applies
     get('useFinalBoard').click(); assert.equal(get('results').hidden,true); assert.equal(get('pieceEditors').querySelectorAll('.piece-cell.filled').length,0);
     assert.equal(get('comboChance').value,String(lastResult.combo.remaining));
     get('exampleButton').click(); get('solveButton').click(); get('board').children[0].click();
-    await new Promise(setImmediate); assert.equal(get('results').hidden,true); assert.equal(active,0); assert.equal(get('reviewedInput').checked,false);
+    await new Promise(setImmediate); assert.equal(get('results').hidden,true); assert.equal(active,0);
+    assert.equal(get('board').children[0].getAttribute('aria-pressed'),'false');
+    get('undo').click();
+    assert.equal(get('board').children[0].getAttribute('aria-pressed'),'true');
+    get('redo').click();
+    assert.equal(get('board').children[0].getAttribute('aria-pressed'),'false');
     assert.equal(transmissions,0);
   } finally {window.dispatchEvent(new window.Event('pagehide'));dom.window.close();}
 });
