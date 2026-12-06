@@ -1,6 +1,5 @@
-
 <!doctype html>
-<html lang="id">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -11,66 +10,78 @@
   <script type="module" src="/paste.mjs"></script>
 </head>
 <body>
-  <a class="skip-link" href="#main">Lewati ke konten</a>
+  <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header"><div class="header-inner">
     <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>solver.me</a>
-    <nav aria-label="Aplikasi"><a href="/">Block Blast</a><a href="/paste" id="pasteTab" aria-current="page">Papan Teks</a><a href="/chat" id="chatTab">Chat AI</a></nav>
-    <button type="button" class="theme-toggle" aria-label="Tema terang" title="Ganti tema"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 14a8 8 0 0 1-10-10 8 8 0 1 0 10 10Z"/></svg></button>
+    <nav aria-label="Tools"><a href="/">Block Blast</a><a href="/paste" id="pasteTab" aria-current="page" lang="id">Papan Teks</a><a href="/chat" id="chatTab">Chat AI</a></nav>
+    <button type="button" class="theme-toggle" aria-label="Light theme" title="Switch theme"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 14a8 8 0 0 1-10-10 8 8 0 1 0 10 10Z"/></svg></button>
   </div></header>
+
   <main id="main" class="paste">
-    <h1>Papan Teks</h1>
-    <p class="lead">Kirim teks dan file antarperangkat.</p>
-    <section id="joinPanel" class="join-panel" aria-label="Masuk ruang">
-      <form id="joinRoomForm">
-        <label for="joinRoomInput">Kode atau tautan ruang</label>
-        <div class="join-row"><input id="joinRoomInput" type="text" maxlength="300" required autocomplete="off" placeholder="6 angka atau tautan"><button class="primary" type="submit">Gabung</button></div>
+    <h1 lang="id">Papan Teks</h1>
+    <p class="lead">Send text and files between devices.</p>
+    <section id="joinPanel" class="join-panel" aria-label="Room access">
+      <div class="entry-card entry-create">
+        <svg class="entry-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6h16v12H4zM8 9h8m-4 2v5m-2.5-2.5h5"/></svg>
+        <h2>Create a room</h2>
+        <p>Get a code to connect another device.</p>
+        <button id="newRoomButton" class="primary" type="button">Create room</button>
+      </div>
+      <form id="joinRoomForm" class="entry-card">
+        <svg class="entry-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 6h10v12H10M3 12h13m-4-4 4 4-4 4"/></svg>
+        <h2>Join a room</h2>
+        <label for="joinRoomInput">Room code or invite link</label>
+        <div class="join-row"><input id="joinRoomInput" type="text" maxlength="300" required autocomplete="off" placeholder="123 456"><button class="primary" type="submit">Join room</button></div>
       </form>
-      <button id="newRoomButton" class="quiet" type="button">Buat ruang</button>
     </section>
     <p id="pasteNotice" role="status" class="status" hidden></p>
-    <section id="pastePanel" aria-label="Ruang aktif" hidden>
+
+    <section id="pastePanel" aria-label="Active room" hidden>
       <div class="room-strip">
-        <div><h2 id="roomName">Ruang aktif</h2><p id="pasteSyncStatus" class="status" role="status"></p></div>
+        <div class="room-info">
+          <div><h2 id="roomName">Room code</h2><p id="pasteSyncStatus" class="status" role="status"></p></div>
+          <button id="copyCode" class="room-code" type="button" disabled><span id="pairingCode">—</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><rect x="8" y="8" width="11" height="12" rx="2"/><path d="M15 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/></svg></button>
+          <button id="newPairingCode" class="quiet" type="button">New code</button>
+        </div>
         <div class="room-actions">
-          <button id="shareRoomButton" type="button">Bagikan</button>
-          <details id="roomMenu"><summary>Ruang</summary><div class="room-menu">
-            <button id="refreshPaste" type="button">Segarkan daftar</button>
-            <button id="revokeRoom" type="button">Cabut akses perangkat</button>
-            <button id="leaveRoom" type="button">Tutup ruang di perangkat ini</button>
-          </div></details>
+          <button id="refreshPaste" type="button">Refresh</button>
+          <button id="shareRoomButton" class="share-button" type="button">Share</button>
+          <button id="leaveRoom" class="danger-button" type="button">Leave room</button>
         </div>
       </div>
-      <form id="pasteForm" class="paste-composer">
-        <label for="pasteInput">Teks memo</label>
-        <textarea id="pasteInput" rows="5" placeholder="Tulis atau tempel teks…"></textarea>
-        <details><summary>Tambah judul</summary><label for="pasteSubject">Judul memo</label><input id="pasteSubject" maxlength="120"></details>
-        <div id="selectedFile" class="selected-file" hidden><span id="selectedFileName"></span><button id="clearFileButton" class="quiet" type="button">Hapus lampiran</button></div>
-        <div class="compose-actions">
-          <button id="chooseFileButton" type="button">Lampirkan file</button>
-          <input id="pasteFile" type="file" accept=".doc,.docx,.xls,.xlsx,.ppt,.pptx,.pdf,.txt,.csv,.png,.jpg,.jpeg,.webp,.gif" aria-label="Lampiran memo" hidden>
-          <label for="pasteExpiry">Hapus setelah
-            <select id="pasteExpiry"><option value="600">10 menit</option><option value="3600" selected>1 jam</option><option value="86400">24 jam</option></select>
-          </label>
-          <small id="pasteSize">0 B / 1 MB</small>
-          <button id="publishPasteButton" class="primary" type="submit">Kirim</button>
-          <button id="cancelUpload" type="button" hidden>Batalkan</button>
-        </div>
-      </form>
-      <div class="memo-heading"><h2>Memo</h2><button id="searchToggle" class="quiet" type="button" aria-expanded="false">Cari memo</button></div>
-      <label id="pasteSearchLabel" hidden>Cari di judul, cuplikan, dan nama file yang dimuat<input type="search" id="pasteSearch"></label>
-      <div id="pasteList" class="memo-list"></div>
-      <button type="button" id="moreNotes" class="wide" hidden>Muat memo berikutnya</button>
+
+      <div class="room-columns">
+        <form id="pasteForm" class="paste-composer">
+          <h2>New memo</h2>
+          <label for="pasteSubject">Title <span class="muted">(optional)</span></label>
+          <input id="pasteSubject" maxlength="120" placeholder="Give this memo a title">
+          <label for="pasteInput">Message</label>
+          <textarea id="pasteInput" rows="5" placeholder="Write or paste text…"></textarea>
+          <ul id="selectedFiles" class="selected-files" aria-label="Attachments" hidden></ul>
+          <div class="compose-actions">
+            <button id="chooseFileButton" type="button">Attach files</button>
+            <input id="pasteFile" type="file" accept=".doc,.docx,.xls,.xlsx,.ppt,.pptx,.pdf,.txt,.csv,.png,.jpg,.jpeg,.webp,.gif" aria-label="Attach files" multiple hidden>
+            <label for="pasteExpiry">Expires in
+              <select id="pasteExpiry"><option value="600">10 min</option><option value="3600" selected>1 hour</option><option value="14400">4 hours</option><option value="86400">24 hours</option></select>
+            </label>
+          </div>
+          <div class="send-row"><small id="pasteSize">0 B / 1 MB</small><button id="cancelUpload" type="button" hidden>Cancel</button><button id="publishPasteButton" class="primary" type="submit">Send memo</button></div>
+        </form>
+
+        <section class="memo-panel" aria-labelledby="memoTitle">
+          <div class="memo-heading"><h2 id="memoTitle">Memos</h2><input type="search" id="pasteSearch" aria-label="Search memos" placeholder="Search memos…"></div>
+          <div id="pasteList" class="memo-list"></div>
+          <button type="button" id="moreNotes" class="wide" hidden>Load more memos</button>
+        </section>
+      </div>
     </section>
   </main>
   <dialog id="shareDialog" aria-labelledby="shareTitle">
-    <form method="dialog" class="dialog-heading"><h2 id="shareTitle">Bagikan ruang</h2><button>Tutup</button></form>
-    <p class="muted">Kode berlaku lima menit dan tautan dapat dipakai sekali.</p>
-    <div class="share-line"><strong id="pairingCode">—</strong><button id="copyCode" type="button" disabled>Salin kode</button></div>
-    <button id="newPairingCode" type="button">Buat kode baru</button>
-    <div class="share-line"><button id="issueRoomLink" type="button">Buat tautan dan QR</button><button id="copyRoomLink" type="button" hidden>Salin tautan</button></div>
-    <input id="shareLinkField" aria-label="Tautan ruang" readonly hidden>
-    <canvas id="shareQR" role="img" aria-label="Kode QR untuk membuka tautan ruang" hidden></canvas>
+    <form method="dialog" class="dialog-heading"><h2 id="shareTitle">Share room</h2><button>Close</button></form>
+    <div class="share-line"><input id="shareLinkField" aria-label="Invite link" readonly hidden><button id="copyRoomLink" class="primary" type="button" hidden>Copy link</button></div>
+    <canvas id="shareQR" role="img" aria-label="QR code for the room" hidden></canvas>
     <p id="shareStatus" class="status" role="status"></p>
+    <div class="share-actions"><button id="issueRoomLink" type="button">New link</button><button id="revokeRoom" class="danger-button" type="button">Disconnect devices</button></div>
   </dialog>
 </body>
 </html>

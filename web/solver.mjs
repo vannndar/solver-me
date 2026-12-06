@@ -20,12 +20,20 @@ function boot() {
   let activePiece = 0;
   const undo = [], redo = [];
   const presets = {
-    dot: [[1]], h2: [[1,1]], h3: [[1,1,1]], v3: [[1],[1],[1]], h4: [[1,1,1,1]], v4: [[1],[1],[1],[1]],
+    dot: [[1]], h2: [[1,1]], v2: [[1],[1]], h3: [[1,1,1]], v3: [[1],[1],[1]], h4: [[1,1,1,1]], v4: [[1],[1],[1],[1]],
     h5: [[1,1,1,1,1]], v5: [[1],[1],[1],[1],[1]], square2: [[1,1],[1,1]], square3: [[1,1,1],[1,1,1],[1,1,1]],
     rect23: [[1,1,1],[1,1,1]], rect32: [[1,1],[1,1],[1,1]], corner: [[1,0],[1,1]],
-    l: [[1,0],[1,0],[1,1]], t: [[1,1,1],[0,1,0]], s: [[0,1,1],[1,1,0]], z: [[1,1,0],[0,1,1]],
+    cornerNE: [[1,1],[0,1]], cornerNW: [[1,1],[1,0]], cornerSE: [[0,1],[1,1]],
+    l: [[1,0],[1,0],[1,1]], lNE: [[1,1],[0,1],[0,1]], lNW: [[1,1,1],[1,0,0]], lSE: [[0,0,1],[1,1,1]],
+    t: [[1,1,1],[0,1,0]], s: [[0,1,1],[1,1,0]], z: [[1,1,0],[0,1,1]],
   };
-  const presetNames = { dot: '1 sel', h2: 'Garis 2 horizontal', h3: 'Garis 3 horizontal', v3: 'Garis 3 vertikal', h4: 'Garis 4 horizontal', v4: 'Garis 4 vertikal', h5: 'Garis 5 horizontal', v5: 'Garis 5 vertikal', square2: 'Kotak 2 × 2', square3: 'Kotak 3 × 3', rect23: 'Persegi 2 × 3', rect32: 'Persegi 3 × 2', corner: 'Sudut kecil', l: 'Bentuk L', t: 'Bentuk T', s: 'Bentuk S', z: 'Bentuk Z' };
+  const presetNames = {
+    dot: '1 sel', h2: 'Garis 2 horizontal', v2: 'Garis 2 vertikal', h3: 'Garis 3 horizontal', v3: 'Garis 3 vertikal',
+    h4: 'Garis 4 horizontal', v4: 'Garis 4 vertikal', h5: 'Garis 5 horizontal', v5: 'Garis 5 vertikal',
+    square2: 'Kotak 2 × 2', square3: 'Kotak 3 × 3', rect23: 'Persegi 2 × 3', rect32: 'Persegi 3 × 2',
+    corner: 'Sudut kiri bawah', cornerNE: 'Sudut kanan atas', cornerNW: 'Sudut kiri atas', cornerSE: 'Sudut kanan bawah',
+    l: 'L kiri bawah', lNE: 'L kanan atas', lNW: 'L kiri atas', lSE: 'L kanan bawah', t: 'Bentuk T', s: 'Bentuk S', z: 'Bentuk Z',
+  };
 
   function notice(id, message = '', error = false) {
     $(id).textContent = message;
@@ -35,7 +43,7 @@ function boot() {
 
   function capture() {
     return { board: [...board], pieces: pieces.map(matrix => matrix.map(row => [...row])),
-      uncertain: [...uncertain], combo: $('comboChance').value };
+      uncertain: [...uncertain], combo: $('comboChance').value, activePiece };
   }
 
   function updateHistory() {
@@ -54,7 +62,7 @@ function boot() {
     if (!from.length) return;
     to.push(capture());
     const saved = from.pop();
-    ({ board, pieces, uncertain } = saved);
+    ({ board, pieces, uncertain, activePiece } = saved);
     $('comboChance').value = saved.combo;
     invalidate();
     renderPieces();
@@ -128,6 +136,8 @@ function boot() {
 
   function renderState() {
     const step = result?.moves[preview];
+    if (step) $('board').dataset.piece = String(step.pieceIndex);
+    else delete $('board').dataset.piece;
     const visibleBoard = result && preview > 0 ? result.moves[preview - 1].board : board;
     const ghost = step ? shape(pieces[step.pieceIndex]) : null;
     [...$('board').children].forEach((cell, index) => {
@@ -172,12 +182,19 @@ function boot() {
       const slot = $('slot' + index);
       fillMini(slot.firstElementChild, piece);
       slot.setAttribute('aria-label', 'Edit balok ' + (index + 1) + (piece ? ', ' + piece.cells + ' sel' : ', kosong'));
-      [...$('pieceGrid' + index).children].forEach((cell, i) => {
-        const filled = Boolean(matrix[Math.floor(i / 5)][i % 5]);
-        cell.classList.toggle('filled', filled);
-        cell.setAttribute('aria-pressed', String(filled));
-        cell.setAttribute('aria-label', 'Baris ' + (Math.floor(i / 5) + 1) + ', kolom ' + (i % 5 + 1));
-      });
+      slot.setAttribute('aria-pressed', String(index === activePiece));
+    });
+    $('pieceTarget').textContent = 'Pilih bentuk untuk balok ' + (activePiece + 1);
+    $('piecePresets').dataset.piece = String(activePiece);
+    const grid = $('pieceGrid');
+    grid.dataset.piece = String(activePiece);
+    $('clearPiece').disabled = !shape(pieces[activePiece]);
+    grid.setAttribute('aria-label', 'Gambar balok ' + (activePiece + 1) + ' pada kisi 5 kali 5');
+    [...grid.children].forEach((cell, i) => {
+      const filled = Boolean(pieces[activePiece][Math.floor(i / 5)][i % 5]);
+      cell.classList.toggle('filled', filled);
+      cell.setAttribute('aria-pressed', String(filled));
+      cell.setAttribute('aria-label', 'Baris ' + (Math.floor(i / 5) + 1) + ', kolom ' + (i % 5 + 1));
     });
   }
 
@@ -186,50 +203,52 @@ function boot() {
     slot.type = 'button';
     slot.id = 'slot' + index;
     slot.className = 'piece-slot';
+    slot.dataset.piece = String(index);
     const mini = document.createElement('span');
     mini.className = 'piece-mini';
     mini.setAttribute('aria-hidden', 'true');
-    slot.append(mini, 'Balok ' + (index + 1));
-    slot.addEventListener('click', () => {
-      activePiece = index;
-      $('pieceTitle').textContent = 'Edit balok ' + (index + 1);
-      [...$('pieceEditors').children].forEach((card, i) => { card.hidden = i !== index; });
-      $('pieceDialog').showModal();
-    });
+    const label = document.createElement('span');
+    label.className = 'slot-label';
+    label.textContent = 'Balok ' + (index + 1);
+    slot.append(mini, label);
+    slot.addEventListener('click', () => { activePiece = index; renderPieces(); });
     $('pieceSlots').append(slot);
-    const card = document.createElement('div');
-    card.className = 'piece-card';
-    card.hidden = true;
-    const grid = document.createElement('div');
-    grid.id = 'pieceGrid' + index;
-    grid.className = 'piece-grid';
-    grid.setAttribute('role', 'group');
-    grid.setAttribute('aria-label', 'Gambar bentuk pada kisi 5 kali 5');
-    const select = document.createElement('select');
-    select.append(new Option('Pilih preset…', ''));
-    select.setAttribute('aria-label', 'Pilih preset');
-    Object.entries(presetNames).forEach(([value, name]) => select.append(new Option(name, value)));
-    function changePiece() { select.value = ''; invalidate(); renderPieces(); }
-    select.addEventListener('change', () => {
-      if (!select.value) return;
-      remember();
-      pieces[index] = toEditor(presets[select.value]);
-      changePiece();
-    });
-    addGrid(grid, 5, 5, i => Boolean(pieces[index][Math.floor(i / 5)][i % 5]),
-      (i, filled) => { pieces[index][Math.floor(i / 5)][i % 5] = Number(filled); }, changePiece, 'piece-cell');
-    const clear = document.createElement('button');
-    clear.type = 'button';
-    clear.textContent = 'Kosongkan balok';
-    clear.addEventListener('click', () => { remember(); pieces[index] = blank(); changePiece(); });
-    card.append(select, grid, clear);
-    $('pieceEditors').append(card);
   }
 
-  $('pieceDialog').addEventListener('close', () => $('slot' + activePiece).focus());
+  function changePiece() { invalidate(); renderPieces(); }
+  for (const [key, matrix] of Object.entries(presets)) {
+    const preset = document.createElement('button');
+    preset.type = 'button';
+    preset.className = 'preset-button';
+    preset.dataset.preset = key;
+    preset.title = presetNames[key];
+    preset.setAttribute('aria-label', presetNames[key]);
+    const mini = document.createElement('span');
+    mini.className = 'piece-mini';
+    mini.setAttribute('aria-hidden', 'true');
+    fillMini(mini, shape(matrix));
+    preset.append(mini);
+    preset.addEventListener('click', () => {
+      remember();
+      pieces[activePiece] = toEditor(matrix);
+      const offsets = [(activePiece + 1) % 3, (activePiece + 2) % 3];
+      activePiece = offsets.find(index => !shape(pieces[index])) ?? activePiece;
+      changePiece();
+    });
+    $('piecePresets').append(preset);
+  }
+  addGrid($('pieceGrid'), 5, 5, i => Boolean(pieces[activePiece][Math.floor(i / 5)][i % 5]),
+    (i, filled) => { pieces[activePiece][Math.floor(i / 5)][i % 5] = Number(filled); }, changePiece, 'piece-cell');
+  $('clearPiece').addEventListener('click', () => {
+    remember();
+    pieces[activePiece] = blank();
+    changePiece();
+    $('slot' + activePiece).focus();
+  });
+
   $('undo').addEventListener('click', () => restore(undo, redo));
   $('redo').addEventListener('click', () => restore(redo, undo));
-  for (const editor of [$('board'), $('pieceEditors')]) editor.addEventListener('keydown', event => {
+  for (const editor of [$('board'), $('pieceEditors'), $('piecePresets')]) editor.addEventListener('keydown', event => {
     if (!(event.ctrlKey || event.metaKey) || event.target.tagName !== 'BUTTON') return;
     if (!['z', 'y'].includes(event.key.toLowerCase())) return;
     event.preventDefault();
@@ -240,10 +259,10 @@ function boot() {
   $('clearBoard').addEventListener('click', () => {
     remember();
     board = [...masks]; pieces = [blank(), blank(), blank()]; uncertain = [];
+    activePiece = 0;
     $('comboChance').value = '3';
     invalidate(); renderPieces(); syncComboHint();
   });
-  $('manualButton').addEventListener('click', () => { invalidate(); $('board').firstElementChild.focus(); });
   $('exampleButton').addEventListener('click', () => {
     remember();
     board = [119, 119, 0, 7, 7, 7, 0, 0];
@@ -328,12 +347,13 @@ function boot() {
     $('slot0').focus();
   });
 
-  const review = $('reviewDialog'), canvas = $('imageCanvas');
+  const review = $('reviewPanel'), canvas = $('imageCanvas');
   const draftBoard = $('reviewBoard'), draftPieces = $('reviewPieces');
   for (let i = 0; i < 64; i++) draftBoard.append(document.createElement('span'));
   for (let i = 0; i < 3; i++) {
     const slot = document.createElement('div');
     slot.className = 'piece-slot';
+    slot.dataset.piece = String(i);
     const mini = document.createElement('span');
     mini.className = 'piece-mini';
     slot.append(mini, 'Balok ' + (i + 1));
@@ -386,7 +406,12 @@ function boot() {
 
   async function loadImage(file) {
     if (!file) return;
-    if (!review.open) review.showModal();
+    if (review.hidden) {
+      review.hidden = false;
+      $('solverWorkspace').hidden = true;
+      $('dropZone').hidden = true;
+      $('reviewTitle').focus();
+    }
     closeDetection();
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 15 * 1024 * 1024) {
       notice('imageNotice', 'Gunakan PNG, JPEG, atau WebP hingga 15 MiB, atau isi manual.', true);
@@ -460,7 +485,18 @@ function boot() {
       : { x: Math.min(drag.x, end.x), y: Math.min(drag.y, end.y), width, height };
   }
 
-  $('dropZone').addEventListener('click', () => review.showModal());
+  function returnToBoard() {
+    closeDetection();
+    review.hidden = true;
+    $('solverWorkspace').hidden = false;
+    $('dropZone').hidden = false;
+  }
+  const chooseImage = () => $('screenshotInput').click();
+  const cancelReview = () => { returnToBoard(); $('dropZone').focus(); };
+  $('dropZone').addEventListener('click', chooseImage);
+  $('replaceImage').addEventListener('click', chooseImage);
+  $('cancelReview').addEventListener('click', cancelReview);
+  review.addEventListener('keydown', event => { if (event.key === 'Escape') cancelReview(); });
   $('dropZone').addEventListener('dragover', event => { event.preventDefault(); $('dropZone').classList.add('dragover'); });
   $('dropZone').addEventListener('dragleave', () => $('dropZone').classList.remove('dragover'));
   $('dropZone').addEventListener('drop', event => {
@@ -487,11 +523,12 @@ function boot() {
     remember();
     board = [...detection.board]; uncertain = [...detection.uncertain];
     pieces = detection.pieces.map(piece => toEditor(piece.matrix));
+    activePiece = Math.max(0, pieces.findIndex(matrix => !shape(matrix)));
     invalidate(); renderPieces();
-    review.close();
+    returnToBoard();
+    $('board').firstElementChild.focus();
     notice('solveNotice', 'Screenshot diterapkan. Perbaiki sel atau balok bila perlu.');
   });
-  review.addEventListener('close', () => { closeDetection(); $('dropZone').focus(); });
   window.addEventListener('pagehide', () => { worker?.terminate(); worker = null; closeDetection(); });
   renderState(); renderPieces(); syncComboHint();
 }

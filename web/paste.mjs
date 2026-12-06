@@ -1,10 +1,10 @@
 
 const $ = id => document.getElementById(id);
-const MAX_TEXT = 1_000_000, MAX_FILE = 5_000_000;
+const MAX_TEXT = 1_000_000, MAX_FILE = 5_000_000, MAX_ATTACHMENTS = 5;
 const storageKey = 'solver-paste-room';
-let room, notes = [], cursor, etag, selectedFile, mutationId;
+let room, notes = [], cursor, etag, selectedFiles = [], mutationId;
 let scope = new AbortController(), polling, timer, sending, joining, pollFailures = 0;
-const legacyMessage = 'Kode dan tautan ruang lama sudah dinonaktifkan. Buat ruang baru untuk berbagi.';
+const legacyMessage = 'This invite has expired. Ask the room owner for a new code or link.';
 const visible = () => !document.hidden && navigator.onLine !== false;
 const notePath = id => '/notes/' + id;
 
@@ -29,6 +29,25 @@ async function api(path = '', { method = 'GET', body, signal, membership = room,
   return { res, payload };
 }
 
+function rememberRoom() {
+  try {
+    if (room) sessionStorage.setItem(storageKey, JSON.stringify(room));
+    else sessionStorage.removeItem(storageKey);
+  } catch { /* The live room still works without session storage. */ }
+}
+
+function renderRoomCode() {
+  const code = room?.owner && Date.parse(room.pairingExpiresAt) > Date.now() ? room.pairingCode : null;
+  const label = $('copyCode');
+  $('roomName').textContent = code || room?.joinedCode ? 'Room code' : 'Room';
+  $('pairingCode').textContent = code || room?.joinedCode || 'Connected';
+  label.disabled = !code;
+  if (code) label.setAttribute('aria-label', 'Copy room code ' + code);
+  else if (room?.joinedCode) label.setAttribute('aria-label', 'Joined with code ' + room.joinedCode + ', already used');
+  else label.removeAttribute('aria-label');
+  $('newPairingCode').hidden = !room?.owner;
+}
+
 function setRoom(next) {
   scope.abort();
   scope = new AbortController();
@@ -37,30 +56,26 @@ function setRoom(next) {
   polling = null; sending = null; pollFailures = 0;
   notes = []; cursor = null; etag = ''; mutationId = null;
   $('pasteForm').reset();
-  selectFile(null);
+  setFiles([]);
   $('pasteSearch').value = '';
   $('joinRoomForm').reset();
   $('joinPanel').hidden = Boolean(room);
   $('pastePanel').hidden = !room;
   $('shareRoomButton').hidden = !room?.owner;
   $('revokeRoom').hidden = !room?.owner;
-  $('roomMenu').open = false;
   if ($('shareDialog').open) $('shareDialog').close();
+  renderRoomCode();
   renderNotes();
-  syncComposer();
-  try {
-    if (room) sessionStorage.setItem(storageKey, JSON.stringify(room));
-    else sessionStorage.removeItem(storageKey);
-  } catch { /* The live room still works without session storage. */ }
+  rememberRoom();
   if (room) {
-    $('pasteSyncStatus').textContent = 'Menghubungkan…';
+    $('pasteSyncStatus').textContent = 'Connecting…';
     poll();
   }
 }
 
 function discardDraft() {
-  return !room || !($('pasteInput').value || $('pasteSubject').value || selectedFile) ||
-    window.confirm('Buang draft dan lampiran sebelum menutup ruang?');
+  return !room || !($('pasteInput').value || $('pasteSubject').value || selectedFiles.length) ||
+    window.confirm('Leave this room and discard your unsent draft?');
 }
 
 async function enter(path, body) {
@@ -69,12 +84,12 @@ async function enter(path, body) {
   const current = joining;
   $('joinRoomForm').querySelector('button').disabled = true;
   $('newRoomButton').disabled = true;
-  notice('Menghubungkan…');
+  notice('Connecting…');
   try {
     const { payload } = await api(path, { method: 'POST', body, membership: null,
       signal: AbortSignal.any([current.signal, AbortSignal.timeout(15_000)]) });
     if (current.signal.aborted) return;
-    setRoom(payload);
+    setRoom(path === '/pair' ? { ...payload, joinedCode: body.code } : payload);
     notice();
     $('pasteInput').focus();
   } catch (error) {
@@ -98,7 +113,7 @@ function readEntry(input) {
       return { path: '/exchange', body: { exchangeToken: fragment.get('join') } };
     if (fragment.has('r') || /^[A-Za-z0-9_-]{22}$/.test(value)) throw new Error(legacyMessage);
   } catch (error) { if (error.message === legacyMessage) throw error; }
-  throw new Error('Masukkan kode enam angka atau tautan ruang Solver.me.');
+  throw new Error('Enter a six-digit code or a Solver.me invite link.');
 }
 
 function entryFromHash() {
@@ -121,25 +136,25 @@ $('leaveRoom').addEventListener('click', () => {
 });
 
 async function copy(value, selectOnFailure, id = 'pasteNotice') {
-  try { await navigator.clipboard.writeText(value); notice('Tersalin.', false, id); }
+  try { await navigator.clipboard.writeText(value); notice('Copied.', false, id); }
   catch {
     selectOnFailure?.();
-    notice('Penyalinan otomatis tidak tersedia. Pilih dan salin teks.', false, id);
+    notice('Copy is unavailable. Select the text and copy it.', false, id);
   }
 }
 
 const currentRoomRoute = action => '/rooms/' + room.roomId + '/' + action;
 $('shareRoomButton').addEventListener('click', () => {
-  const code = Date.parse(room.pairingExpiresAt) > Date.now() ? room.pairingCode : '';
-  $('pairingCode').textContent = code || '—';
-  $('copyCode').disabled = !code;
   $('shareLinkField').value = '';
   $('shareLinkField').hidden = $('copyRoomLink').hidden = $('shareQR').hidden = true;
-  notice('', false, 'shareStatus');
   $('shareDialog').showModal();
+  issueRoomLink();
 });
 $('shareDialog').addEventListener('close', () => { if (room?.owner) $('shareRoomButton').focus(); });
-$('copyCode').addEventListener('click', () => copy($('pairingCode').textContent, null, 'shareStatus'));
+$('copyCode').addEventListener('click', () => {
+  if (room?.pairingCode && Date.parse(room.pairingExpiresAt) > Date.now()) copy(room.pairingCode);
+  else renderRoomCode();
+});
 $('copyRoomLink').addEventListener('click', () => copy($('shareLinkField').value, () => $('shareLinkField').select(), 'shareStatus'));
 $('newPairingCode').addEventListener('click', async () => {
   const current = scope;
@@ -148,53 +163,64 @@ $('newPairingCode').addEventListener('click', async () => {
     const { payload } = await api(currentRoomRoute('new-code'), { method: 'POST', signal: current.signal });
     if (current !== scope) return;
     Object.assign(room, payload);
-    $('pairingCode').textContent = payload.pairingCode;
-    $('copyCode').disabled = false;
-    notice('Kode berlaku lima menit.', false, 'shareStatus');
-  } catch (error) { if (current === scope) notice(error.message, true, 'shareStatus'); }
+    rememberRoom();
+    renderRoomCode();
+    notice('New code is ready. One use, valid for five minutes.');
+  } catch (error) { if (current === scope) notice(error.message, true); }
   finally { $('newPairingCode').disabled = false; }
 });
-$('issueRoomLink').addEventListener('click', async () => {
+async function issueRoomLink() {
   const current = scope;
   $('issueRoomLink').disabled = true;
+  notice('Creating invite…', false, 'shareStatus');
   try {
     const { payload } = await api(currentRoomRoute('share'), { method: 'POST', signal: current.signal });
     if (current !== scope) return;
     const link = location.origin + '/paste#join=' + payload.exchangeToken;
     $('shareLinkField').value = link;
     $('shareLinkField').hidden = $('copyRoomLink').hidden = false;
-    notice('Tautan berlaku satu jam atau hingga dipakai.', false, 'shareStatus');
+    notice('One use, valid for up to one hour.', false, 'shareStatus');
     try {
       const { drawQR } = await import(document.documentElement.dataset.assets + '/paste-qr.mjs');
       if (current !== scope || $('shareLinkField').value !== link) return;
       drawQR($('shareQR'), link);
       $('shareQR').hidden = false;
-    } catch { notice('QR belum tersedia. Salin tautan untuk berbagi.', true, 'shareStatus'); }
+    } catch { notice('QR is unavailable. Copy the invite link to share.', true, 'shareStatus'); }
   } catch (error) { if (current === scope) notice(error.message, true, 'shareStatus'); }
   finally { $('issueRoomLink').disabled = false; }
-});
+}
+$('issueRoomLink').addEventListener('click', issueRoomLink);
 $('revokeRoom').addEventListener('click', async () => {
-  if (!window.confirm('Cabut semua kode, tautan, dan akses perangkat lain untuk ruang ini?')) return;
+  if (!window.confirm('Revoke all invites and disconnect other devices from this room?')) return;
   const current = scope;
   try {
     await api(currentRoomRoute('revoke'), { method: 'POST', signal: current.signal });
     if (current !== scope) return;
     delete room.pairingCode; delete room.pairingExpiresAt;
-    $('roomMenu').open = false;
-    notice('Akses perangkat lain dicabut.');
+    rememberRoom();
+    renderRoomCode();
+    $('shareDialog').close();
+    notice('Other devices are disconnected.');
   } catch (error) { if (current === scope) notice(error.message, true); }
 });
 
+const noteFiles = note => note.files || (note.file ? [{ ...note.file, id: note.id }] : []);
+
+function expiresIn(seconds) {
+  if (seconds >= 3600) return 'Expires in ' + Math.ceil(seconds / 3600) + 'h';
+  return 'Expires in ' + Math.max(1, Math.ceil(seconds / 60)) + 'm';
+}
+
 function renderNotes() {
   const list = $('pasteList');
-  const query = $('pasteSearch').value.trim().toLocaleLowerCase('id');
+  const query = $('pasteSearch').value.trim().toLocaleLowerCase();
   const matching = notes.filter(note => note.expiresAt > Date.now() &&
-    [note.subject, note.preview, note.file?.name].join(' ').toLocaleLowerCase('id').includes(query));
+    [note.subject, note.preview, ...noteFiles(note).map(file => file.name)].join(' ').toLocaleLowerCase().includes(query));
   list.replaceChildren();
   if (!matching.length) {
     const empty = document.createElement('p');
     empty.className = 'paste-empty muted';
-    empty.textContent = query ? 'Tidak ada memo yang cocok di daftar ini.' : 'Belum ada memo.';
+    empty.textContent = query ? 'No matching memos.' : 'No memos yet.';
     list.append(empty);
   }
   for (const note of matching) {
@@ -206,13 +232,17 @@ function renderNotes() {
     preview.textContent = note.preview || '';
     const status = document.createElement('small');
     status.dataset.expiresAt = String(note.expiresAt);
-    const minutes = Math.max(1, Math.ceil((note.expiresAt - Date.now()) / 60_000));
-    status.textContent = 'Hapus dalam ' + (minutes >= 60 ? Math.ceil(minutes / 60) + ' jam' : minutes + ' menit');
+    status.textContent = expiresIn((note.expiresAt - Date.now()) / 1000);
+    const head = document.createElement('div');
+    head.className = 'memo-head';
+    const info = document.createElement('div');
+    info.append(title, status);
     const actions = document.createElement('div');
     actions.className = 'memo-actions';
     const context = scope;
     let expanded = false;
-    let fullText;
+    const previewBytes = new TextEncoder().encode(note.preview ?? '').length;
+    let fullText = note.bytes === previewBytes ? note.preview : undefined;
     async function body() {
       if (fullText === undefined) {
         const { payload } = await api(notePath(note.id), { signal: context.signal });
@@ -235,7 +265,7 @@ function renderNotes() {
       return button;
     }
     if (note.bytes > 0) {
-      action('Salin teks', async () => {
+      action('Copy', async () => {
         const text = await body();
         if (context !== scope) return;
         await copy(text, () => {
@@ -245,36 +275,48 @@ function renderNotes() {
           windowSelection.removeAllRanges(); windowSelection.addRange(range);
         });
       });
-      if (note.bytes > new TextEncoder().encode(note.preview).length) {
-        action('Buka teks', async button => {
+      if (note.bytes > previewBytes) {
+        const expandButton = action('Show full text', async button => {
           const text = expanded ? note.preview : await body();
           if (context !== scope) return;
           expanded = !expanded;
           preview.textContent = text;
-          button.textContent = expanded ? 'Ringkas' : 'Buka teks';
+          button.textContent = expanded ? 'Show less' : 'Show full text';
           button.setAttribute('aria-expanded', String(expanded));
-        }).setAttribute('aria-expanded', 'false');
+        }, row);
+        expandButton.setAttribute('aria-expanded', 'false');
+        expandButton.classList.add('memo-expand');
       }
     }
-    if (note.file) action('Unduh ' + note.file.name, async () => {
-      const { payload } = await api('/files/' + note.id + '/download', { signal: context.signal });
-      if (context !== scope) return;
-      const download = document.createElement('a');
-      download.href = payload.url; download.download = payload.fileName;
-      download.rel = 'noopener noreferrer';
-      document.body.append(download); download.click(); download.remove();
-    });
-    const menu = document.createElement('details');
-    const summary = document.createElement('summary');
-    summary.textContent = 'Lainnya';
-    menu.append(summary);
-    action('Hapus memo', async () => {
-      if (!window.confirm('Hapus memo ini dari ruang?')) return;
+    const attachments = document.createElement('ul');
+    attachments.className = 'memo-files';
+    for (const file of noteFiles(note)) {
+      const item = document.createElement('li');
+      const name = document.createElement('span');
+      name.textContent = file.name;
+      item.append(name);
+      const downloadButton = action('Download', async () => {
+        const { payload } = await api('/files/' + file.id + '/download', { signal: context.signal });
+        if (context !== scope) return;
+        const download = document.createElement('a');
+        download.href = payload.url; download.download = payload.fileName;
+        download.rel = 'noopener noreferrer';
+        document.body.append(download); download.click(); download.remove();
+      }, item);
+      downloadButton.setAttribute('aria-label', 'Download ' + file.name);
+      attachments.append(item);
+    }
+    const remove = action('Delete', async () => {
+      if (!window.confirm('Delete this memo for everyone in the room?')) return;
       await api(notePath(note.id), { method: 'DELETE', signal: context.signal });
       if (context === scope) refreshNotes();
-    }, menu);
-    actions.append(menu);
-    row.append(title, preview, status, actions);
+    });
+    remove.classList.add('delete-memo');
+    remove.setAttribute('aria-label', 'Delete ' + (note.subject || 'memo'));
+    head.append(info, actions);
+    row.prepend(head);
+    if (note.preview) head.after(preview);
+    if (attachments.children.length) row.append(attachments);
     list.append(row);
   }
   $('moreNotes').hidden = !cursor;
@@ -308,22 +350,23 @@ async function poll() {
       for (const label of $('pasteList').querySelectorAll('[data-expires-at]')) {
         const seconds = (Number(label.dataset.expiresAt) - Date.now()) / 1000;
         if (seconds <= 0) label.closest('.memo').remove();
-        else label.textContent = 'Hapus dalam ' + (seconds >= 3600 ? Math.ceil(seconds / 3600) + ' jam' : Math.ceil(seconds / 60) + ' menit');
+        else label.textContent = expiresIn(seconds);
       }
     }
     pollFailures = 0;
-    $('pasteSyncStatus').textContent = 'Tersinkron';
+    $('pasteSyncStatus').textContent = 'Synced';
+    renderRoomCode();
   } catch (error) {
     if (context !== scope || controller.signal.aborted) return;
     if (error.status === 404) {
       expired = true;
-      $('pasteSyncStatus').textContent = 'Akses berakhir. Tutup ruang untuk bergabung lagi.';
+      $('pasteSyncStatus').textContent = 'Access ended. Leave to rejoin.';
       notes = []; cursor = null; renderNotes();
       return;
       return;
     }
     pollFailures++;
-    $('pasteSyncStatus').textContent = 'Menghubungkan ulang…';
+    $('pasteSyncStatus').textContent = 'Reconnecting…';
   } finally {
     if (polling === controller) {
       polling = null;
@@ -332,7 +375,7 @@ async function poll() {
   }
 }
 
-$('refreshPaste').addEventListener('click', () => { $('roomMenu').open = false; refreshNotes(); });
+$('refreshPaste').addEventListener('click', refreshNotes);
 $('moreNotes').addEventListener('click', async () => {
   if (!cursor) return;
   const current = scope, startCursor = cursor;
@@ -346,55 +389,79 @@ $('moreNotes').addEventListener('click', async () => {
   } catch (error) { if (current === scope) notice(error.message, true); }
   finally { $('moreNotes').disabled = false; }
 });
-$('searchToggle').addEventListener('click', () => {
-  const label = $('pasteSearchLabel');
-  label.hidden = !label.hidden;
-  $('searchToggle').setAttribute('aria-expanded', String(!label.hidden));
-  if (label.hidden) { $('pasteSearch').value = ''; renderNotes(); }
-  else $('pasteSearch').focus();
-});
 $('pasteSearch').addEventListener('input', renderNotes);
 
-function selectFile(file) {
-  if (file && (file.size < 1 || file.size > MAX_FILE || !/\.(docx?|xlsx?|pptx?|pdf|txt|csv|png|jpe?g|webp|gif)$/i.test(file.name))) {
-    notice('Pilih PDF, dokumen Office, gambar, TXT, atau CSV hingga 5 MB.', true);
-    return;
-  }
-  selectedFile = file;
+function setFiles(files) {
+  selectedFiles = files;
   mutationId = null;
   $('pasteFile').value = '';
-  $('selectedFile').hidden = !file;
-  $('selectedFileName').textContent = file?.name || '';
+  const list = $('selectedFiles');
+  list.hidden = !files.length;
+  list.replaceChildren(...files.map((file, index) => {
+    const row = document.createElement('li');
+    const name = document.createElement('span');
+    name.textContent = file.name;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'quiet';
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', 'Remove ' + file.name);
+    remove.addEventListener('click', () => {
+      setFiles(selectedFiles.filter((_, i) => i !== index));
+      (list.children[Math.min(index, list.children.length - 1)]?.querySelector('button') || $('chooseFileButton')).focus();
+    });
+    row.append(name, remove);
+    return row;
+  }));
+  syncComposer();
+}
+
+function addFiles(files) {
+  const next = [...selectedFiles];
+  let rejected = false;
+  for (const file of files) {
+    if (next.some(item => item.name === file.name && item.size === file.size && item.lastModified === file.lastModified)) continue;
+    if (next.length === MAX_ATTACHMENTS || file.size < 1 || file.size > MAX_FILE ||
+      !/\.(docx?|xlsx?|pptx?|pdf|txt|csv|png|jpe?g|webp|gif)$/i.test(file.name)) {
+      rejected = true;
+      continue;
+    }
+    next.push(file);
+  }
+  if (next.length !== selectedFiles.length) setFiles(next);
+  else $('pasteFile').value = '';
+  if (rejected) notice('Attach up to five supported files, each 5 MB or smaller.', true);
 }
 function syncComposer() {
-  const bytes = new TextEncoder().encode($('pasteInput').value).length;
-  $('pasteSize').textContent = bytes.toLocaleString('id-ID') + ' B / 1 MB';
-  $('pasteInput').setCustomValidity(bytes > MAX_TEXT ? 'Maksimal 1 MB teks.' : '');
-  for (const id of ['pasteInput','pasteSubject','pasteExpiry','chooseFileButton','pasteFile','clearFileButton']) $(id).disabled = Boolean(sending);
-  $('publishPasteButton').disabled = Boolean(sending) || bytes > MAX_TEXT;
+  const text = $('pasteInput').value;
+  const bytes = new TextEncoder().encode(text).length;
+  $('pasteSize').textContent = bytes.toLocaleString() + ' B / 1 MB';
+  $('pasteInput').setCustomValidity(bytes > MAX_TEXT ? 'Text must be 1 MB or smaller.' : '');
+  for (const id of ['pasteInput','pasteSubject','pasteExpiry','chooseFileButton','pasteFile']) $(id).disabled = Boolean(sending);
+  for (const button of $('selectedFiles').querySelectorAll('button')) button.disabled = Boolean(sending);
+  $('publishPasteButton').disabled = Boolean(sending) || bytes > MAX_TEXT || (!text.trim() && !selectedFiles.length);
   $('cancelUpload').hidden = !sending;
 }
-$('pasteForm').addEventListener('input', () => { mutationId = null; syncComposer(); });
+$('pasteForm').addEventListener('input', event => { if (event.target !== $('pasteFile')) mutationId = null; syncComposer(); });
 $('chooseFileButton').addEventListener('click', () => $('pasteFile').click());
-$('pasteFile').addEventListener('change', () => selectFile($('pasteFile').files[0]));
-$('clearFileButton').addEventListener('click', () => selectFile(null));
+$('pasteFile').addEventListener('change', () => addFiles($('pasteFile').files));
 $('pasteForm').addEventListener('dragover', event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); });
 $('pasteForm').addEventListener('drop', event => {
   if (!event.dataTransfer.files.length || sending) return;
-  event.preventDefault(); selectFile(event.dataTransfer.files[0]);
+  event.preventDefault(); addFiles(event.dataTransfer.files);
 });
 $('pasteForm').addEventListener('paste', event => {
   if (sending) return;
-  const image = [...(event.clipboardData?.files || [])].find(file => file.type.startsWith('image/'));
-  if (image) { event.preventDefault(); selectFile(image); }
+  const images = [...(event.clipboardData?.files || [])].filter(file => file.type.startsWith('image/'));
+  if (images.length) { event.preventDefault(); addFiles(images); }
 });
 
 $('cancelUpload').addEventListener('click', () => sending?.abort());
 $('pasteForm').addEventListener('submit', async event => {
   event.preventDefault();
   if (!room || sending) return;
-  const text = $('pasteInput').value, file = selectedFile;
-  if (!text.trim() && !file) { notice('Tulis memo atau pilih file.', true); return; }
+  const text = $('pasteInput').value, files = selectedFiles;
+  if (!text.trim() && !files.length) { notice('Enter a message or attach a file.', true); return; }
   if (new TextEncoder().encode(text).length > MAX_TEXT) return;
   const body = { text, subject: $('pasteSubject').value.trim(), ttlSeconds: Number($('pasteExpiry').value) };
   const context = scope, controller = new AbortController(), membership = room;
@@ -402,26 +469,34 @@ $('pasteForm').addEventListener('submit', async event => {
   const mutationHeaders = { 'idempotency-key': mutationId ??= crypto.randomUUID() };
   sending = controller; syncComposer();
   try {
-    notice(file ? 'Menyiapkan unggahan…' : 'Mengirim memo…');
-    if (file) {
-      const { payload } = await api('/files', { method: 'POST', body: { ...body, fileName: file.name, fileSize: file.size },
+    notice(files.length ? 'Preparing upload…' : 'Sending memo…');
+    if (files.length) {
+      const attachments = files.map(file => ({ fileName: file.name, fileSize: file.size }));
+      const { payload } = await api('/files', { method: 'POST',
+        body: { ...body, ...(files.length === 1 ? attachments[0] : { files: attachments }) },
         membership, headers: mutationHeaders, signal: signal(18_000) });
       if (context !== scope) return;
-      notice('Mengunggah file…');
-      const uploaded = await fetch(payload.uploadUrl, { method: 'PUT',
-        headers: { 'content-type': payload.contentType, 'x-upsert': 'false', 'cache-control': '0' },
-        body: file, credentials: 'omit', signal: signal(120_000) });
-      if (!uploaded.ok && ![400, 409].includes(uploaded.status)) throw new Error('Unggahan belum berhasil. Coba lagi.');
+      const uploads = payload.uploads || [payload];
+      if (uploads.length !== files.length) throw new Error('The file set could not be reserved. Try again.');
+      for (const [index, upload] of uploads.entries()) {
+        notice('Uploading file ' + (index + 1) + ' of ' + files.length + '…');
+        const uploaded = await fetch(upload.uploadUrl, { method: 'PUT',
+          headers: { 'content-type': upload.contentType, 'x-upsert': 'false', 'cache-control': '0' },
+          body: files[index], credentials: 'omit', signal: signal(120_000) });
+        if (!uploaded.ok && ![400, 409].includes(uploaded.status)) throw new Error('Upload failed. Try again.');
+        if (context !== scope) return;
+      }
       if (context !== scope) return;
-      notice('Memeriksa file…');
+      notice('Verifying files…');
       await api('/files/' + payload.noteId + '/complete', { method: 'POST', headers: mutationHeaders,
         membership, signal: signal(25_000) });
     } else await api('', { method: 'POST', body, headers: mutationHeaders, membership, signal: signal(18_000) });
     if (context !== scope) return;
-    $('pasteForm').reset(); selectFile(null);
-    notice('Memo terkirim.'); refreshNotes();
+    $('pasteForm').reset(); setFiles([]);
+    notice('Memo sent.'); refreshNotes();
   } catch (error) {
-    if (context === scope) notice(controller.signal.aborted ? 'Pengiriman dibatalkan. Draft tersimpan di tab ini.' : error.message, !controller.signal.aborted);
+    if (context === scope && files.length && error.status === 409) mutationId = null;
+    if (context === scope) notice(controller.signal.aborted ? 'Send cancelled. Your draft is still here.' : error.message, !controller.signal.aborted);
   } finally {
     if (sending === controller) { sending = null; syncComposer(); }
   }
