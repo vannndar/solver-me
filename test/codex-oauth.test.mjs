@@ -34,6 +34,7 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
   const account = 'https://auth.openai.com';
   const permission = 'chatgpt.tokens.use.direct';
   let nonce, challenge, grantScope = 'openid', pending, saved, refreshCount = 0, refreshRevoked, exchangeCount = 0;
+  let refreshDenied = false;
   const access = 'fixture-access-private', refresh = 'fixture-refresh-private';
   const oauth = createCodexOAuth(config, async (url, options) => {
     assert.notEqual(options.redirect, 'follow');
@@ -46,6 +47,7 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
       if (options.body.get('grant_type') === 'refresh_token') {
         refreshCount++;
         assert.equal(options.body.get('refresh_token'), refresh);
+        if (refreshDenied) return Response.json({ error: 'invalid_grant' }, { status: 400 });
         return Response.json({ token_type: 'Bearer', access_token: access + '-renewed', refresh_token: refresh + '-renewed', expires_in: 3600 });
       }
       exchangeCount++;
@@ -95,11 +97,14 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
     }
     if (['save','commit'].includes(input.p_action)) {
       if (input.p_action === 'commit') assert.equal(claim, input.p_claim);
+      claim = undefined;
       return saved = { value: input.p_value, refreshAt: input.p_refresh_at };
     }
     assert.equal(input.p_action, 'remove');
+    if (input.p_claim) assert.equal(claim, input.p_claim);
     const result = saved;
     saved = null;
+    claim = undefined;
     return result;
   };
   const session = oauth.forOwner({ owner, sessionDigest: 'session-fixture', rpc });
@@ -141,5 +146,11 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
   assert.equal(refreshCount, 1);
   assert(await session.disconnect());
   assert.equal(refreshRevoked, refresh + '-renewed');
+  assert(!await session.connected());
+
+  await session.finish(await start());
+  saved.refreshAt = '2000-01-01T00:00:00Z';
+  refreshDenied = true;
+  await assert.rejects(session.models(signal), { status: 409, code: 'codex_reconnect_required' });
   assert(!await session.connected());
 });
