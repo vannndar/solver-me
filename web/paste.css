@@ -32,7 +32,7 @@ body { --paste-accent: #c5b4ff; --paste-ink: #24164a; }
 .room-code { display: inline-flex; align-items: center; min-width: 88px; justify-content: space-between; gap: 6px; font: 750 20px ui-monospace,monospace; white-space: nowrap; }
 .room-code:not(:disabled) { border-color: var(--paste-accent); }
 .room-code svg { width: 16px; height: 16px; }
-.room-code:disabled svg { display: none; }
+#pairingHint { font-size: 12px; }
 .share-button { background: var(--paste-accent); color: var(--paste-ink); border-color: transparent; font-weight: 660; }
 .share-button:hover { background: #d5c9ff; }
 .danger-button { color: var(--error); border-color: var(--border); background: transparent; }

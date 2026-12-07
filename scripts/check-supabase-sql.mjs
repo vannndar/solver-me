@@ -119,6 +119,8 @@ try {
   query(readFileSync(new URL('../test/fixtures/redesign.sql', import.meta.url), 'utf8'));
   query(readFileSync(new URL('../supabase/migrations/202612070001_paste_multiple_files.sql', import.meta.url), 'utf8'));
   query(readFileSync(new URL('../test/fixtures/paste-multiple-files.sql', import.meta.url), 'utf8'));
+  query(readFileSync(new URL('../supabase/migrations/202612070002_paste_member_codes.sql', import.meta.url), 'utf8'));
+  query(readFileSync(new URL('../test/fixtures/paste-member-codes.sql', import.meta.url), 'utf8'));
   console.log(JSON.stringify({ postgres: query("show server_version"), schema: 'passed', rlsAndGrants: 'passed', expiry: 'passed', files: 'pending, finalize, room isolation, size limit, deletion queue and abandoned cleanup passed',
     redesign: 'one-time pairing, expiry, revocation, idempotency, storage privacy, owner RLS, session revocation, message idempotency and history cascade passed',
     rateLimitAfterDelete: 'passed', concurrentRoomLimit: 'passed', totalLimit: 'passed',

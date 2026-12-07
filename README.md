@@ -4,7 +4,7 @@
 Solver.me memakai Node.js 24 di Vercel dan Supabase untuk Auth, Postgres, dan Storage.
 
 - **Block Blast** di / menghitung penempatan legal di perangkat pengguna. Pilih preset atau gambar bentuk secara manual. Screenshot PNG, JPEG, atau WebP hingga 15 MiB diproses dengan Web Worker, bisa dikoreksi, lalu diterapkan ke papan. Jalankan langkah pada papan yang sama dan lanjutkan dari hasil akhir. Analisis giliran berikutnya bergantung pada skenario simulasi.
-- **Papan Teks** di /paste memindahkan memo hingga 1 MB UTF-8 dan hingga lima file, masing-masing maksimal 5 MB per memo. Buat ruang, bagikan kode lima menit atau QR/tautan sekali pakai, lalu pilih waktu kedaluwarsa memo (10 menit, 1 jam, 4 jam, atau 24 jam). Ruang berlaku tujuh hari. Pembuat ruang dapat mencabut akses perangkat. Kode dan tautan ruang lama dinonaktifkan.
+- **Papan Teks** di /paste memindahkan memo hingga 1 MB UTF-8 dan hingga lima file, masing-masing maksimal 5 MB per memo. Buat ruang atau masuk dengan kode enam angka. Perangkat yang terhubung dapat membuat kode sekali pakai yang berlaku lima menit. Pembuat ruang juga dapat berbagi QR atau tautan sekali pakai. Pilih waktu kedaluwarsa memo (10 menit, 1 jam, 4 jam, atau 24 jam). Ruang berlaku tujuh hari. Pembuat ruang dapat mencabut akses perangkat. Kode dan tautan ruang lama dinonaktifkan.
 - **Chat AI** di /chat memerlukan akun Supabase milik pemilik. Riwayat, cabang, preferensi, dan ekspor hanya tersedia setelah verifikasi UUID. Model, penalaran, dan composer muncul saat katalog model terverifikasi. Build ini menampilkan **Akun Codex belum terhubung** karena persetujuan akses hosted dan registrasi client belum tersedia.
 
 ## Pengembangan

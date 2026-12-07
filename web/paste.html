@@ -24,14 +24,14 @@
       <div class="entry-card entry-create">
         <svg class="entry-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6h16v12H4zM8 9h8m-4 2v5m-2.5-2.5h5"/></svg>
         <h2>Create a room</h2>
-        <p>Get a code to connect another device.</p>
+        <p>Get a six-digit code to connect another device.</p>
         <button id="newRoomButton" class="primary" type="button">Create room</button>
       </div>
       <form id="joinRoomForm" class="entry-card">
         <svg class="entry-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 6h10v12H10M3 12h13m-4-4 4 4-4 4"/></svg>
         <h2>Join a room</h2>
-        <label for="joinRoomInput">Room code or invite link</label>
-        <div class="join-row"><input id="joinRoomInput" type="text" maxlength="300" required autocomplete="off" placeholder="123 456"><button class="primary" type="submit">Join room</button></div>
+        <label for="joinRoomInput">6-digit code or invite link</label>
+        <div class="join-row"><input id="joinRoomInput" type="text" inputmode="numeric" maxlength="300" required autocomplete="off" placeholder="123 456"><button class="primary" type="submit">Join room</button></div>
       </form>
     </section>
     <p id="pasteNotice" role="status" class="status" hidden></p>
@@ -40,8 +40,9 @@
       <div class="room-strip">
         <div class="room-info">
           <div><h2 id="roomName">Room code</h2><p id="pasteSyncStatus" class="status" role="status"></p></div>
-          <button id="copyCode" class="room-code" type="button" disabled><span id="pairingCode">—</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><rect x="8" y="8" width="11" height="12" rx="2"/><path d="M15 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/></svg></button>
-          <button id="newPairingCode" class="quiet" type="button">New code</button>
+          <button id="copyCode" class="room-code" type="button" hidden><span id="pairingCode">—</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><rect x="8" y="8" width="11" height="12" rx="2"/><path d="M15 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/></svg></button>
+          <button id="newPairingCode" class="share-button" type="button">Get 6-digit code</button>
+          <small id="pairingHint" hidden>One use · 5 min</small>
         </div>
         <div class="room-actions">
           <button id="refreshPaste" type="button">Refresh</button>
