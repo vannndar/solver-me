@@ -168,3 +168,26 @@ test('a connected laptop shows a six-digit code and refreshes used codes automat
     window.close();
   }
 });
+
+test('a consumed pairing code changes the memo list ETag even when memos stay the same', async () => {
+  let active = true;
+  const gateway = createPasteGateway({ env, fetchImpl: async (url, init) => {
+    if (url.pathname.endsWith('/paste_room_action')) {
+      assert.match(JSON.parse(init.body).p_pair_hash, /^[a-f0-9]{64}$/);
+      return Response.json({ roomId: room, expiresAt: new Date(Date.now() + 60_000), pairingCodeActive: active });
+    }
+    assert.equal(url.pathname, '/rest/v1/paste_notes');
+    return Response.json([]);
+  } });
+  const headers = { 'x-paste-pair-code': '012345' };
+  const initial = await gateway(request('GET', '', undefined, headers));
+  assert.equal(initial.headers.get('x-paste-code-active'), '1');
+  headers['if-none-match'] = initial.headers.get('etag');
+  assert.equal((await gateway(request('GET', '', undefined, headers))).status, 304);
+
+  active = false;
+  const used = await gateway(request('GET', '', undefined, headers));
+  assert.equal(used.status, 200);
+  assert.equal(used.headers.get('x-paste-code-active'), '0');
+  assert.notEqual(used.headers.get('etag'), headers['if-none-match']);
+});
