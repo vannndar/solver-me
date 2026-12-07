@@ -10,7 +10,7 @@
   <script type="module" src="/header.mjs"></script>
   <script type="module" src="/chat.mjs"></script>
 </head>
-<body>
+<body class="chat-page">
   <a class="skip-link" href="#main">Lewati ke konten</a>
   <header class="site-header"><div class="header-inner">
     <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>solver.me</a>
@@ -30,24 +30,25 @@
     </section>
     <section id="chatWorkspace" class="chat-workspace" hidden>
       <aside id="chatHistory" aria-label="Riwayat percakapan">
-        <div class="history-heading"><h2>Riwayat</h2><button id="closeHistory" class="quiet" type="button" aria-label="Tutup riwayat">Tutup</button></div>
-        <button id="newThread" class="wide" type="button">Chat baru</button>
-        <label for="chatSearch">Cari judul</label><input id="chatSearch" type="search" placeholder="Cari percakapan">
+        <div class="history-heading"><h2>Riwayat</h2><button id="closeHistory" class="quiet icon-button" type="button" aria-label="Tutup riwayat" title="Tutup riwayat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+        <button id="newThread" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Chat baru</button>
+        <label for="chatSearch" class="chat-sr-only">Cari percakapan</label>
+        <input id="chatSearch" type="search" placeholder="Cari percakapan…">
+        <p id="historyEmpty" class="muted" hidden></p>
         <div id="threadList"></div>
         <button id="moreThreads" class="quiet wide" type="button" hidden>Muat lagi</button>
       </aside>
       <div id="chatContent">
-        <div class="chat-toolbar">
-          <button id="historyToggle" type="button" aria-controls="chatHistory" aria-expanded="true">Riwayat</button>
-          <label id="modelField" hidden>Model <select id="chatModel"></select></label>
-          <label id="reasonField" hidden>Penalaran <select id="chatReasoning"></select></label>
-          <button id="temporary" class="quiet" type="button" aria-pressed="false" hidden>Sementara</button>
-          <button id="openPreferences" class="quiet" type="button">Pengaturan</button>
-          <button id="logout" class="quiet" type="button">Keluar</button>
-        </div>
+        <header class="chat-toolbar">
+          <button id="historyToggle" class="quiet icon-button" type="button" aria-controls="chatHistory" aria-expanded="true" aria-label="Riwayat percakapan" title="Riwayat percakapan"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14"/></svg></button>
+          <div class="chat-title"><h1 id="threadTitle">Chat AI</h1><p id="connectionStatus" role="status"></p></div>
+          <div class="toolbar-actions">
+            <button id="temporary" class="quiet" type="button" aria-pressed="false" hidden>Sementara</button>
+            <button id="openPreferences" class="quiet icon-button" type="button" aria-label="Pengaturan chat" title="Pengaturan chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6m8 4v6"/></svg></button>
+            <button id="logout" class="quiet" type="button">Keluar</button>
+          </div>
+        </header>
         <div class="chat-thread" id="chatThread" tabindex="-1">
-          <h1 id="threadTitle">Chat AI</h1>
-          <p id="connectionStatus" class="lead"></p>
           <button id="olderMessages" class="quiet" type="button" hidden>Muat pesan sebelumnya</button>
           <div id="threadActions" hidden>
             <details>
@@ -61,15 +62,26 @@
             </details>
             <label id="branchField" hidden>Cabang <select id="branches"></select></label>
           </div>
+          <section id="chatEmpty" class="chat-empty" aria-labelledby="emptyTitle">
+            <svg class="chat-symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5c-1.1 0-2.1-.2-3.1-.65L5 20l1.55-4.2a7.5 7.5 0 1 1 13.45-4.3Z"/><path d="M9 11.5h.01m3.5 0h.01m3.5 0h.01"/></svg>
+            <h2 id="emptyTitle">Mulai percakapan</h2>
+            <p id="emptyHint"></p>
+          </section>
           <div id="messages" aria-live="off"></div>
         </div>
         <div class="chat-bottom">
           <p id="chatStatus" role="status" class="status" hidden></p>
-          <form id="chatForm" hidden>
-            <label for="chatPrompt">Pesan</label>
-            <textarea id="chatPrompt" rows="3" placeholder="Tanyakan sesuatu…" required></textarea>
-            <div class="composer-actions"><button id="sendMessage" class="primary" type="submit">Kirim</button><button id="stopMessage" type="button" hidden>Hentikan</button></div>
+          <form id="chatForm">
+            <label for="chatPrompt" class="chat-sr-only">Pesan</label>
+            <textarea id="chatPrompt" rows="2" enterkeyhint="send" placeholder="Tulis pesan…" required disabled></textarea>
+            <div class="composer-actions">
+              <label id="modelField" hidden><span class="chat-sr-only">Model</span><select id="chatModel"></select></label>
+              <label id="reasonField" hidden><span class="chat-sr-only">Tingkat penalaran</span><select id="chatReasoning" title="Tingkat penalaran"></select></label>
+              <button id="sendMessage" class="primary icon-button" type="submit" aria-label="Kirim pesan" title="Kirim pesan" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+              <button id="stopMessage" class="quiet icon-button" type="button" aria-label="Hentikan respons" title="Hentikan respons" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1"/></svg></button>
+            </div>
           </form>
+          <p id="temporaryNotice" class="muted" hidden></p>
         </div>
       </div>
     </section>
