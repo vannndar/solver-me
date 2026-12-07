@@ -10,8 +10,11 @@ const other = '41ecd449-0000-4000-9000-863b73057668';
 const requestId = '41ecd449-0000-4000-9000-863b73057669';
 const origin = 'https://solver.example';
 const token = 'test.jwt.owner';
+const ownerPassword = 'owner-password-fixture';
 const env = { SUPABASE_URL: 'https://solver-test.supabase.co', SUPABASE_SECRET_KEY: 'sb_secret_fixture',
-  SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture', OWNER_USER_ID: owner };
+  SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture', OWNER_USER_ID: owner,
+  OWNER_AUTH_EMAIL: 'owner@example.test', OWNER_AUTH_PASSWORD: 'internal-password-fixture-with-32-plus-characters',
+  OWNER_LOGIN_PASSWORD: ownerPassword };
 
 function makeRequest(path, { access, method = 'GET', body, source = origin } = {}) {
   const headers = new Headers({ origin: source });
@@ -19,8 +22,8 @@ function makeRequest(path, { access, method = 'GET', body, source = origin } = {
   return new Request(origin + '/api/chat' + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
 }
 
-function harness({ provider, changes, onDatabase } = {}) {
-  let live = false;
+function harness({ provider, changes, onDatabase, authUser = owner } = {}) {
+  let live = false, attempts = 0;
   const calls = [];
   const handler = createChat({ env: { ...env, ...changes }, provider, fetchImpl: async (url, init) => {
     const path = url.pathname;
@@ -29,8 +32,8 @@ function harness({ provider, changes, onDatabase } = {}) {
     if (path === '/auth/v1/token') {
       assert.equal(init.headers.get('apikey'), env.SUPABASE_PUBLISHABLE_KEY);
       const value = JSON.parse(init.body);
-      assert.equal(value.password, 'test-password');
-      return Response.json({ access_token: token, expires_in: 3600, user: { id: value.email === 'other@example.test' ? other : owner } });
+      assert.deepEqual(value, { email: env.OWNER_AUTH_EMAIL, password: env.OWNER_AUTH_PASSWORD });
+      return Response.json({ access_token: token, expires_in: 3600, user: { id: authUser } });
     }
     if (path === '/auth/v1/user') {
       const access = init.headers.get('authorization');
@@ -39,6 +42,11 @@ function harness({ provider, changes, onDatabase } = {}) {
       return new Response(null, { status: 401 });
     }
     if (path === '/auth/v1/logout') return new Response(null, { status: 204 });
+    if (path === '/rest/v1/rpc/chat_owner_login_allowed') {
+      assert.equal(init.headers.get('apikey'), env.SUPABASE_SECRET_KEY);
+      assert.deepEqual(JSON.parse(init.body), {});
+      return Response.json(++attempts <= 5);
+    }
     if (path === '/rest/v1/rpc/chat_session_action') {
       assert.equal(init.headers.get('apikey'), env.SUPABASE_SECRET_KEY);
       const body = JSON.parse(init.body);
@@ -52,7 +60,7 @@ function harness({ provider, changes, onDatabase } = {}) {
     assert.equal(init.headers.get('apikey'), env.SUPABASE_PUBLISHABLE_KEY);
     return onDatabase ? onDatabase(url, init) : Response.json([]);
   } });
-  const login = email => handler(makeRequest('/login', { method: 'POST', body: { email: email || 'owner@example.test', password: 'test-password' } }));
+  const login = (password = ownerPassword) => handler(makeRequest('/login', { method: 'POST', body: { password } }));
   return { handler, login, calls };
 }
 
@@ -65,9 +73,21 @@ test('all private chat surfaces deny anonymous and authenticated non-owner reque
     assert.equal((await h.handler(makeRequest(path, { method }))).status, 401, path);
     assert.equal((await h.handler(makeRequest(path, { method, access: 'test.jwt.other', body: method ? { userId: owner } : undefined }))).status, 403, path);
   }
-  assert.equal((await h.login('other@example.test')).status, 403);
   assert.equal((await h.handler(new Request(origin + '/api/chat/respond', { method: 'POST' }))).status, 401);
   assert(h.calls.every(path => path.startsWith('/auth/')));
+  const wrongIdentity = harness({ authUser: other });
+  const denied = await wrongIdentity.login();
+  assert.equal(denied.status, 403);
+  assert.equal(denied.headers.get('set-cookie'), null);
+});
+
+test('password-only login limits repeated attempts before contacting Supabase Auth', async () => {
+  const h = harness();
+  for (let attempt = 0; attempt < 5; attempt++) assert.equal((await h.login('wrong-password')).status, 401);
+  const limited = await h.login();
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get('retry-after'), '3600');
+  assert(!h.calls.some(path => path.startsWith('/auth/')));
 });
 
 test('owner cookie is private, session fails closed, mutation Origin is checked and logout revokes replay', async () => {

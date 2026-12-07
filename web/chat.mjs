@@ -38,7 +38,7 @@ function lock(message = '') {
   temporary = false; preferences = {}; models = []; editing = null; connected = false;
   for (const id of ['preferencesDialog','renameDialog']) if ($(id).open) $(id).close();
   for (const id of ['messages','threadList','branches','chatModel','defaultModel','chatReasoning']) $(id).replaceChildren();
-  for (const id of ['chatPassword','chatEmail','chatPrompt','instructions','newTitle','chatSearch','threadTitle','connectionStatus']) {
+  for (const id of ['chatPassword','chatPrompt','instructions','newTitle','chatSearch','threadTitle','connectionStatus']) {
     if ('value' in $(id)) $(id).value = ''; else $(id).textContent = '';
   }
   status('chatStatus');
@@ -515,9 +515,9 @@ async function unlock() {
 $('loginForm').addEventListener('submit', async event => {
   event.preventDefault();
   $('loginButton').disabled = true;
-  status('loginStatus', 'Memeriksa akun…');
+  status('loginStatus', 'Memeriksa password…');
   try {
-    await api('/login', { method: 'POST', body: { email: $('chatEmail').value, password: $('chatPassword').value } });
+    await api('/login', { method: 'POST', body: { password: $('chatPassword').value } });
     $('loginForm').reset();
     status('loginStatus');
     await unlock();
@@ -529,7 +529,7 @@ $('logout').addEventListener('click', async () => {
     await api('/logout', { method: 'POST' });
     try { sessionStorage.removeItem('solver-chat-thread'); } catch { /* Nothing persistent to clear. */ }
     lock();
-    $('chatEmail').focus();
+    $('chatPassword').focus();
   } catch (error) { if (signedIn) status('chatStatus', error.message, true); }
 });
 
