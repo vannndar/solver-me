@@ -65,18 +65,20 @@ test('old short and long links cannot read notes or files directly', async () =>
 test('pairing and exchange use hashed secrets, fresh random membership, and server-side rate limits', async () => {
   const operations = [];
   const gateway = createPasteGateway({ env, fetchImpl: async (url, init) => {
-    assert.equal(url.pathname, '/rest/v1/rpc/paste_room_action');
     assert.equal(init.headers.get('apikey'), env.SUPABASE_SECRET_KEY);
     const input = JSON.parse(init.body);
+    assert.equal(url.pathname, '/rest/v1/rpc/' + (input.p_seed ? 'paste_room_display_code' : 'paste_room_action'));
     operations.push(input);
     assert.match(input.p_ip_hash, /^[a-f0-9]{64}$/);
     for (const value of [input.p_token_hash,input.p_new_hash,input.p_pair_hash].filter(Boolean)) assert.match(value, /^[a-f0-9]{64}$/);
     if (input.p_action === 'pair' && operations.filter(item => item.p_action === 'pair').length > 1) return Response.json({ status: 429 });
-    return Response.json({ roomId: input.p_room_id || room, expiresAt: new Date(Date.now() + 100_000).toISOString() });
+    return Response.json({ roomId: input.p_room_id || room, expiresAt: new Date(Date.now() + 100_000).toISOString(),
+      ...(input.p_seed && { pairingSeed: input.p_seed }) });
   } });
   const created = await (await gateway(request('POST', '/rooms'))).json();
   assert.match(created.capability, /^[\w-]{43}$/);
   assert.match(created.pairingCode, /^\d{6}$/);
+  assert.equal(created.pairingSeed, undefined);
   const joined = await (await gateway(request('POST', '/pair', { code: created.pairingCode }))).json();
   assert.notEqual(joined.capability, created.capability);
   const limited = await gateway(request('POST', '/pair', { code: created.pairingCode }));
@@ -128,12 +130,13 @@ test('switching rooms clears authorized drafts and rejects late responses from t
   }
 });
 
-test('a connected laptop can generate a six-digit code and hides it once used', async () => {
+test('a connected laptop shows a six-digit code and refreshes used codes automatically', async () => {
   const html = readFileSync(new URL('../web/paste.html', import.meta.url), 'utf8');
   const source = readFileSync(new URL('../web/paste.mjs', import.meta.url), 'utf8');
   const dom = new JSDOM(html, { url: origin + '/paste', runScripts: 'outside-only', pretendToBeVisual: true });
   const { window } = dom, get = id => window.document.getElementById(id);
-  const code = '012345';
+  const codes = ['012345', '067890'];
+  let issued = 0;
   window.TextEncoder = TextEncoder;
   window.Headers = Headers;
   window.AbortController = AbortController;
@@ -143,27 +146,23 @@ test('a connected laptop can generate a six-digit code and hides it once used', 
   window.fetch = async (path, init) => {
     if (path.endsWith('/new-code')) {
       assert.equal(init.headers.get('x-paste-capability'), capability);
-      return Response.json({ pairingCode: code, pairingExpiresAt: new Date(Date.now() + 30_000).toISOString() });
+      return Response.json({ pairingCode: codes[issued++], pairingExpiresAt: new Date(Date.now() + 30_000).toISOString() });
     }
     if (init.headers.has('x-paste-pair-code')) {
-      assert.equal(init.headers.get('x-paste-pair-code'), code);
+      assert.equal(init.headers.get('x-paste-pair-code'), codes[0]);
       return new Response(null, { status: 304, headers: { 'x-paste-code-active': '0' } });
     }
     return Response.json({ notes: [] });
   };
   try {
     window.eval(source);
-    assert.equal(get('newPairingCode').hidden, false);
-    assert.equal(get('copyCode').hidden, true);
-    get('newPairingCode').click();
     await new Promise(setImmediate);
     assert.equal(get('copyCode').hidden, false);
-    assert.equal(get('pairingCode').textContent, code);
+    assert.equal(get('pairingCode').textContent, codes[0]);
     get('refreshPaste').click();
     await new Promise(setImmediate);
-    assert.equal(get('copyCode').hidden, true);
-    assert.equal(get('newPairingCode').textContent, 'Get 6-digit code');
-    assert.equal(JSON.parse(window.sessionStorage.getItem('solver-paste-room')).pairingCode, undefined);
+    assert.equal(get('pairingCode').textContent, codes[1]);
+    assert.equal(JSON.parse(window.sessionStorage.getItem('solver-paste-room')).pairingCode, codes[1]);
   } finally {
     window.dispatchEvent(new window.Event('pagehide'));
     window.close();

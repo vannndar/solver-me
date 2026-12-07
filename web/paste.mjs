@@ -40,14 +40,13 @@ function usableRoomCode() {
   return /^\d{6}$/.test(room?.pairingCode) && Date.parse(room.pairingExpiresAt) > Date.now() ? room.pairingCode : '';
 }
 
-function renderRoomCode() {
+function renderRoomCode(message = 'Preparing code…') {
   const code = usableRoomCode();
   $('copyCode').hidden = !code;
   $('pairingCode').textContent = code;
   if (code) $('copyCode').setAttribute('aria-label', 'Copy room code ' + code.split('').join(' '));
-  $('pairingHint').hidden = !code;
-  $('newPairingCode').textContent = code ? 'New code' : 'Get 6-digit code';
-  $('newPairingCode').className = code ? 'quiet' : 'share-button';
+  const hint = code ? 'One use · 5 min' : message;
+  if ($('pairingHint').textContent !== hint) $('pairingHint').textContent = hint;
 }
 
 function setRoom(next) {
@@ -55,7 +54,6 @@ function setRoom(next) {
   scope = new AbortController();
   clearTimeout(timer);
   room = next;
-  $('newPairingCode').disabled = false;
   polling = null; sending = null; pollFailures = 0;
   notes = []; cursor = null; etag = ''; mutationId = null;
   $('pasteForm').reset();
@@ -160,19 +158,19 @@ $('copyCode').addEventListener('click', () => {
   else renderRoomCode();
 });
 $('copyRoomLink').addEventListener('click', () => copy($('shareLinkField').value, () => $('shareLinkField').select(), 'shareStatus'));
-$('newPairingCode').addEventListener('click', async () => {
+async function fillRoomCode(signal) {
+  if (usableRoomCode()) return;
   const current = scope;
-  $('newPairingCode').disabled = true;
   try {
-    const { payload } = await api(currentRoomRoute('new-code'), { method: 'POST', signal: current.signal });
-    if (current !== scope) return;
+    const { payload } = await api(currentRoomRoute('new-code'), { method: 'POST', signal });
+    if (current !== scope || signal.aborted) return;
     Object.assign(room, payload);
     rememberRoom();
     renderRoomCode();
-    notice();
-  } catch (error) { if (current === scope) notice(error.message, true); }
-  finally { if (current === scope) $('newPairingCode').disabled = false; }
-});
+  } catch (error) {
+    if (current === scope && !signal.aborted) renderRoomCode(error.status === 404 ? 'Access ended' : 'Code unavailable');
+  }
+}
 async function issueRoomLink() {
   const current = scope;
   $('issueRoomLink').disabled = true;
@@ -205,6 +203,7 @@ $('revokeRoom').addEventListener('click', async () => {
     renderRoomCode();
     $('shareDialog').close();
     notice('Other devices are disconnected.');
+    refreshNotes();
   } catch (error) { if (current === scope) notice(error.message, true); }
 });
 
@@ -340,13 +339,14 @@ async function poll() {
   const context = scope;
   let expired = false;
   polling = controller;
+  const signal = AbortSignal.any([context.signal, controller.signal, AbortSignal.timeout(12_000)]);
   const code = usableRoomCode();
+  renderRoomCode();
   const headers = new Headers();
   if (etag) headers.set('if-none-match', etag);
   if (code) headers.set('x-paste-pair-code', code);
   try {
-    const { payload, res } = await api('', { signal: AbortSignal.any([context.signal, controller.signal, AbortSignal.timeout(12_000)]),
-      headers });
+    const { payload, res } = await api('', { signal, headers });
     if (context !== scope || controller.signal.aborted) return;
     if (code && room.pairingCode === code && res.headers.get('x-paste-code-active') === '0') {
       delete room.pairingCode; delete room.pairingExpiresAt;
@@ -368,6 +368,7 @@ async function poll() {
     pollFailures = 0;
     $('pasteSyncStatus').textContent = 'Synced';
     renderRoomCode();
+    await fillRoomCode(AbortSignal.any([context.signal, controller.signal, AbortSignal.timeout(12_000)]));
   } catch (error) {
     if (context !== scope || controller.signal.aborted) return;
     if (error.status === 404) {
@@ -375,8 +376,7 @@ async function poll() {
       $('pasteSyncStatus').textContent = 'Access ended. Leave to rejoin.';
       delete room.pairingCode; delete room.pairingExpiresAt;
       rememberRoom();
-      renderRoomCode();
-      $('newPairingCode').disabled = true;
+      renderRoomCode('Access ended');
       notes = []; cursor = null; renderNotes();
       return;
     }
@@ -524,7 +524,10 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', poll);
 window.addEventListener('offline', () => {
   clearTimeout(timer); polling?.abort(); polling = null;
-  if (room) $('pasteSyncStatus').textContent = 'Offline';
+  if (room) {
+    $('pasteSyncStatus').textContent = 'Offline';
+    renderRoomCode('Offline');
+  }
 });
 window.addEventListener('focus', poll);
 window.addEventListener('pagehide', () => { clearTimeout(timer); polling?.abort(); polling = null; sending?.abort(); joining?.abort(); });
