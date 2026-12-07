@@ -5,8 +5,8 @@ const $ = id => document.getElementById(id);
 const compact = matchMedia('(max-width: 700px)');
 const statuses = { pending: 'Menunggu', streaming: 'Menjawab…', partial: 'Jawaban sebagian',
   failed: 'Belum selesai', stopped: 'Dihentikan' };
-let signedIn = false, workspaceVersion = 0, historyRequest = 0;
-let thread, messages = [], activeLeaf, models = [], preferences = {}, connected = false;
+let signedIn = false, workspaceVersion = 0, historyRequest = 0, sessionVersion = 0;
+let thread, messages = [], activeLeaf, models = [], preferences = {}, connection = null;
 let temporary = false, transient = [], historyOpen = !compact.matches, running, editing, historyPage = 0;
 let messagePage = 0, olderMessages = false;
 let renderModule, searchTimer;
@@ -33,9 +33,9 @@ async function api(path, { method = 'GET', body, signal } = {}) {
 function lock(message = '') {
   running?.controller.abort();
   running = null; signedIn = false;
-  workspaceVersion++; historyRequest++;
+  workspaceVersion++; historyRequest++; sessionVersion++;
   thread = undefined; messages = []; transient = []; activeLeaf = undefined;
-  temporary = false; preferences = {}; models = []; editing = null; connected = false;
+  temporary = false; preferences = {}; models = []; editing = null; connection = null;
   for (const id of ['preferencesDialog','renameDialog']) if ($(id).open) $(id).close();
   for (const id of ['messages','threadList','branches','chatModel','defaultModel','chatReasoning']) $(id).replaceChildren();
   for (const id of ['chatPassword','chatPrompt','instructions','newTitle','chatSearch','threadTitle','connectionStatus']) {
@@ -98,10 +98,13 @@ function resetSelection() {
 function sizeAwareModel() {
   const selected = models.find(model => model.id === $('chatModel').value);
   const options = selected?.reasoning ?? [];
+  const reasoning = $('chatReasoning').value;
   $('reasonField').hidden = !options.length;
-  $('chatReasoning').replaceChildren(new Option('Bawaan', ''),
+  $('chatReasoning').replaceChildren(new Option('Penalaran', ''),
     ...options.map(value => new Option(value, value)));
-  $('chatForm').hidden = !selected || (!thread && !temporary);
+  if (options.includes(reasoning)) $('chatReasoning').value = reasoning;
+  $('chatPrompt').disabled = !selected;
+  syncRunning();
   $('temporary').hidden = !models.length;
   $('modelField').hidden = !models.length;
   $('defaultModelField').hidden = !models.length;
@@ -110,10 +113,16 @@ function sizeAwareModel() {
 
 function renderThread() {
   $('threadTitle').textContent = temporary ? 'Chat sementara' : thread?.title || 'Chat AI';
-  $('connectionStatus').textContent = !connected ? 'Akun Codex belum terhubung.'
-    : temporary ? 'Solver.me tidak menyimpan chat sementara. Retensi penyedia model berlaku terpisah.'
-    : !thread ? 'Pilih percakapan atau mulai chat baru.' : '';
-  $('connectionStatus').hidden = !$('connectionStatus').textContent;
+  $('connectionStatus').textContent = models.length ? 'Codex terhubung' : !connection
+    ? 'Memeriksa koneksi…' : connection.connected ? 'Model Codex belum tersedia' : 'Codex belum terhubung';
+  $('connectionStatus').dataset.ready = String(Boolean(models.length));
+  $('temporaryNotice').hidden = !temporary;
+  $('temporaryNotice').textContent = temporary ? connection?.temporaryNotice || '' : '';
+  $('emptyTitle').textContent = models.length ? 'Mulai percakapan' : 'Chat dengan Codex';
+  $('emptyHint').textContent = models.length ? 'Tulis pesan di bawah untuk memulai.' : !connection
+    ? 'Memeriksa koneksi Codex.'
+    : connection.connected ? 'Model akan muncul di kolom pesan saat tersedia.'
+    : 'Koneksi Codex memerlukan akses OAuth untuk Solver.me.';
   $('threadActions').hidden = !thread || temporary;
   $('olderMessages').hidden = temporary || !olderMessages;
   $('pinThread').textContent = thread?.pinned ? 'Lepas sematan' : 'Sematkan';
@@ -171,7 +180,9 @@ function renderMessages() {
     $('branches').value = activeLeaf || '';
   }
   const fragment = document.createDocumentFragment();
-  for (const value of activeMessages()) {
+  const conversation = activeMessages();
+  $('chatEmpty').hidden = Boolean(conversation.length);
+  for (const value of conversation) {
     const row = document.createElement('article');
     row.className = 'message ' + value.role;
     row.dataset.message = value.id;
@@ -187,7 +198,7 @@ function renderMessages() {
     }
     const label = document.createElement('small');
     label.className = 'response-status';
-    label.textContent = statuses[value.status] || '';
+    label.textContent = value.status === 'completed' ? '' : statuses[value.status] || '';
     label.hidden = !label.textContent;
     row.append(label);
     const actions = document.createElement('div');
@@ -246,6 +257,9 @@ function historyItems(rows, append) {
     button.addEventListener('click', () => openThread(value.id));
     group.append(button);
   }
+  const empty = !list.querySelector('[data-thread]');
+  $('historyEmpty').hidden = !empty;
+  $('historyEmpty').textContent = $('chatSearch').value.trim() ? 'Percakapan tidak ditemukan.' : 'Belum ada percakapan.';
   for (const tile of list.querySelectorAll('[data-thread]')) {
     if (!temporary && tile.dataset.thread === thread?.id) tile.setAttribute('aria-current', 'true');
     else tile.removeAttribute('aria-current');
@@ -281,18 +295,18 @@ async function openThread(id) {
     if (compact.matches) closeHistory(false);
     renderThread(); historyItems([], true);
     $('chatThread').focus();
+    $('chatThread').scrollTop = $('chatThread').scrollHeight;
   } catch (error) { if (signedIn && version === workspaceVersion) status('chatStatus', error.message, true); }
 }
-$('newThread').addEventListener('click', async () => {
-  const version = workspaceVersion;
-  $('newThread').disabled = true;
-  try {
-    const result = await api('/threads', { method: 'POST' });
-    if (version !== workspaceVersion) return;
-    await openThread(result.thread.id);
-    loadHistory();
-  } catch (error) { if (signedIn) status('chatStatus', error.message, true); }
-  finally { $('newThread').disabled = false; }
+$('newThread').addEventListener('click', () => {
+  resetSelection();
+  temporary = false; thread = undefined; activeLeaf = undefined;
+  messages = []; transient = []; messagePage = 0; olderMessages = false;
+  if (compact.matches) closeHistory(false);
+  try { sessionStorage.removeItem('solver-chat-thread'); } catch { /* No saved chat to clear. */ }
+  renderThread();
+  historyItems([], true);
+  $(models.length ? 'chatPrompt' : 'chatThread').focus();
 });
 
 function mergeMessages(earlier, later) {
@@ -392,11 +406,12 @@ function syncRunning() {
   $('sendMessage').hidden = Boolean(running);
   $('stopMessage').hidden = !running;
   $('chatPrompt').readOnly = Boolean(running);
+  $('sendMessage').disabled = !models.length || !($('chatPrompt').value.trim());
 }
 $('stopMessage').addEventListener('click', () => running?.controller.abort());
 
 async function respond({ regenerate } = {}) {
-  if (running || !models.length || (!temporary && !thread)) return;
+  if (running || !models.length) return;
   const prompt = $('chatPrompt').value.trim();
   if (!regenerate && !prompt) return;
   const version = workspaceVersion;
@@ -407,14 +422,20 @@ async function respond({ regenerate } = {}) {
   const selectedEdit = editing;
   const context = temporary ? prior.filter((value, index) => value.role === 'assistant' ? value.status === 'completed'
     : prior[index + 1]?.status === 'completed').slice(-80).map(({ role, content }) => ({ role, content })) : undefined;
-  const body = { requestId, modelId: $('chatModel').value, temporary, reasoning: $('chatReasoning').value || undefined,
-    content: regenerate ? undefined : prompt, threadId: temporary ? undefined : thread.id,
-    parentId: temporary ? undefined : selectedEdit ? selectedEdit.parent_id : activeLeaf || null, context };
   const path = regenerate ? '/messages/' + regenerate.id + '/regenerate' : '/respond';
   running = current;
   syncRunning(); status('chatStatus', 'Menunggu respons…');
   let reply, finalStatus, started = false;
   try {
+    if (!temporary && !thread) {
+      const { thread: created } = await api('/threads', { method: 'POST', signal: controller.signal });
+      if (running !== current || version !== workspaceVersion) return;
+      thread = created;
+      renderThread();
+    }
+    const body = { requestId, modelId: $('chatModel').value, temporary, reasoning: $('chatReasoning').value || undefined,
+      content: regenerate ? undefined : prompt, threadId: temporary ? undefined : thread.id,
+      parentId: temporary ? undefined : selectedEdit ? selectedEdit.parent_id : activeLeaf || null, context };
     const response = await fetch('/api/chat' + path, {
       method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', cache: 'no-store',
       body: JSON.stringify(body), signal: controller.signal,
@@ -473,6 +494,13 @@ async function respond({ regenerate } = {}) {
   }
 }
 $('chatForm').addEventListener('submit', event => { event.preventDefault(); respond(); });
+$('chatPrompt').addEventListener('input', syncRunning);
+$('chatPrompt').addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+  if ($('sendMessage').disabled || running) return;
+  event.preventDefault();
+  $('chatForm').requestSubmit();
+});
 
 $('openPreferences').addEventListener('click', () => {
   $('instructions').value = preferences.custom_instruction || '';
@@ -495,21 +523,21 @@ $('preferencesForm').addEventListener('submit', async event => {
 
 async function unlock() {
   signedIn = true;
-  const version = ++workspaceVersion;
+  const session = ++sessionVersion, version = ++workspaceVersion;
   $('chatGate').hidden = true; $('chatWorkspace').hidden = false;
   setHistory(!compact.matches);
   $('chatPrompt').value = '';
   syncRunning();
   renderThread();
   try {
-    const [connection, catalog, prefs] = await Promise.all([api('/codex/status'), api('/models'), api('/preferences')]);
-    if (version !== workspaceVersion) return;
-    connected = connection.connected; models = catalog.models; preferences = prefs.preferences;
+    const [state, catalog, prefs] = await Promise.all([api('/codex/status'), api('/models'), api('/preferences')]);
+    if (session !== sessionVersion) return;
+    connection = state; models = catalog.models; preferences = prefs.preferences;
     fillModels(); renderThread();
     loadHistory();
     const latest = (() => { try { return sessionStorage.getItem('solver-chat-thread'); } catch { return null; } })();
-    if (latest) openThread(latest);
-  } catch (error) { if (signedIn && version === workspaceVersion) status('chatStatus', error.message, true); }
+    if (latest && version === workspaceVersion) openThread(latest);
+  } catch (error) { if (signedIn && session === sessionVersion) status('chatStatus', error.message, true); }
 }
 
 $('loginForm').addEventListener('submit', async event => {
