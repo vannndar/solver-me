@@ -43,6 +43,7 @@ function lock(message = '') {
   }
   status('chatStatus');
   $('chatWorkspace').hidden = true; $('chatGate').hidden = false;
+  $('loginForm').hidden = false;
   status('loginStatus', message, !!message);
 }
 
@@ -534,13 +535,17 @@ $('logout').addEventListener('click', async () => {
 
 async function verifySession() {
   try { await api('/session'); await unlock(); }
-  catch (error) { if (error.status !== 401) status('loginStatus', error.message, true); }
+  catch (error) {
+    $('loginForm').hidden = ![401,403].includes(error.status);
+    status('loginStatus', error.status === 401 ? '' : error.message, error.status !== 503);
+  }
 }
 window.addEventListener('pagehide', () => {
   if (signedIn && thread && !temporary) {
     try { sessionStorage.setItem('solver-chat-thread', thread.id); } catch { /* Reopen from history if storage is blocked. */ }
   }
   lock();
+  $('loginForm').hidden = true;
 });
 window.addEventListener('pageshow', event => { if (event.persisted) verifySession(); });
 verifySession();

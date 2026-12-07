@@ -89,6 +89,10 @@ test('owner cookie is private, session fails closed, mutation Origin is checked 
   assert.equal((await h.handler(makeRequest('/threads', { access: token }))).status, 401);
   const missing = harness({ changes: { OWNER_USER_ID: '' } });
   assert.equal((await missing.login()).status, 503);
+  const inactive = await missing.handler(makeRequest('/session'));
+  assert.equal(inactive.status, 503);
+  assert.equal((await inactive.json()).error.message, 'Akses pemilik Chat AI belum diaktifkan.');
+  assert.equal((await missing.handler(makeRequest('/models'))).status, 401);
   assert.deepEqual(missing.calls, []);
 });
 
