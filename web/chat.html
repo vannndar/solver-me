@@ -70,6 +70,7 @@
           <div id="messages" aria-live="off"></div>
         </div>
         <div class="chat-bottom">
+          <button id="connectCodex" class="primary" type="button" hidden>Hubungkan Codex</button>
           <p id="chatStatus" role="status" class="status" hidden></p>
           <form id="chatForm">
             <label for="chatPrompt" class="chat-sr-only">Pesan</label>
@@ -85,6 +86,17 @@
         </div>
       </div>
     </section>
+    <dialog id="codexDialog" aria-labelledby="codexDialogTitle">
+      <form method="dialog" class="dialog-heading"><h2 id="codexDialogTitle">Hubungkan Codex</h2><button>Tutup</button></form>
+      <form id="codexForm" hidden>
+        <a id="codexAuthorize" target="_blank" rel="noopener noreferrer">Login ke OpenAI</a>
+        <label for="codexCallbackUrl">URL callback dari OpenAI</label>
+        <input id="codexCallbackUrl" type="url" autocomplete="off" spellcheck="false" maxlength="8192" required>
+        <button id="codexFinish" class="primary" type="submit">Hubungkan</button>
+      </form>
+      <p id="codexStatus" class="status" role="status" hidden></p>
+      <button id="codexRestart" class="quiet" type="button" hidden>Mulai login lagi</button>
+    </dialog>
     <dialog id="preferencesDialog" aria-labelledby="preferencesTitle">
       <form method="dialog" class="dialog-heading"><h2 id="preferencesTitle">Pengaturan chat</h2><button>Batal</button></form>
       <form id="preferencesForm">
@@ -93,6 +105,7 @@
         <label id="defaultModelField" hidden>Model awal <select id="defaultModel"></select></label>
         <button class="primary wide" type="submit">Simpan</button>
       </form>
+      <button id="disconnectCodex" class="quiet" type="button" hidden>Putuskan koneksi Codex</button>
       <p id="preferencesStatus" class="status" role="status" hidden></p>
     </dialog>
     <dialog id="renameDialog" aria-labelledby="renameTitle">

@@ -12,7 +12,7 @@
     "dev": "node --env-file-if-exists=.env.local scripts/dev.mjs",
     "test": "node --test \"test/*.test.mjs\"",
     "smoke": "node scripts/smoke.mjs",
-    "check:chat": "node --test test/chat.test.mjs test/web.test.mjs",
+    "check:chat": "node --test test/chat.test.mjs test/codex-oauth.test.mjs test/web.test.mjs",
     "check:paste": "node --test \"test/paste*.test.mjs\"",
     "check:paste-ui": "node --test --test-name-pattern=\"switching rooms\" test/paste.test.mjs",
     "check:supabase-sql": "node scripts/check-supabase-sql.mjs"
@@ -24,6 +24,7 @@
   "dependencies": {
     "dompurify": "3.5.1",
     "highlight.js": "11.12.0",
+    "jose": "6.3.0",
     "katex": "0.19.1",
     "marked": "18.4.0",
     "qrcode-generator": "2.0.4"

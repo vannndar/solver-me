@@ -92,6 +92,11 @@ body.chat-page {
 
 .chat-bottom { width: min(100% - 24px, 880px); margin: 0 auto max(12px, env(safe-area-inset-bottom)); }
 .chat-bottom .status { margin: 6px 0; }
+#connectCodex { margin: 0 0 10px; background: var(--chat-accent); color: var(--chat-ink); }
+#codexForm { display: grid; gap: 10px; }
+#codexAuthorize { color: var(--chat-accent); width: fit-content; min-height: 44px; padding: 10px 0; }
+#codexCallbackUrl { font-size: 16px; }
+#codexStatus, #disconnectCodex { margin-top: 10px; }
 #chatForm { border: 1px solid var(--border); padding: 8px; background: var(--surface); border-radius: 16px; }
 #chatForm:focus-within { border-color: var(--chat-accent); }
 #chatPrompt { display: block; width: 100%; min-height: 52px; max-height: 25dvh; border: 0; outline: 0; border-radius: 0; font-size: 16px; }

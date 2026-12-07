@@ -36,12 +36,15 @@ function lock(message = '') {
   workspaceVersion++; historyRequest++; sessionVersion++;
   thread = undefined; messages = []; transient = []; activeLeaf = undefined;
   temporary = false; preferences = {}; models = []; editing = null; connection = null;
-  for (const id of ['preferencesDialog','renameDialog']) if ($(id).open) $(id).close();
+  for (const id of ['preferencesDialog','renameDialog','codexDialog']) if ($(id).open) $(id).close();
   for (const id of ['messages','threadList','branches','chatModel','defaultModel','chatReasoning']) $(id).replaceChildren();
   for (const id of ['chatPassword','chatPrompt','instructions','newTitle','chatSearch','threadTitle','connectionStatus']) {
     if ('value' in $(id)) $(id).value = ''; else $(id).textContent = '';
   }
   status('chatStatus');
+  $('codexForm').reset();
+  $('codexAuthorize').removeAttribute('href');
+  $('connectCodex').disabled = $('codexFinish').disabled = $('disconnectCodex').disabled = false;
   $('chatWorkspace').hidden = true; $('chatGate').hidden = false;
   $('loginForm').hidden = false;
   status('loginStatus', message, !!message);
@@ -50,6 +53,11 @@ function lock(message = '') {
 function dialogFocus(id, button) { $(id).addEventListener('close', () => { if (signedIn) $(button).focus(); }); }
 dialogFocus('preferencesDialog', 'openPreferences');
 dialogFocus('renameDialog', 'renameThread');
+dialogFocus('codexDialog', 'connectCodex');
+$('codexDialog').addEventListener('close', () => {
+  $('codexForm').reset();
+  $('codexAuthorize').removeAttribute('href');
+});
 
 function setHistory(open) {
   historyOpen = open;
@@ -116,12 +124,15 @@ function renderThread() {
   $('connectionStatus').textContent = models.length ? 'Codex terhubung' : !connection
     ? 'Memeriksa koneksi…' : connection.connected ? 'Model Codex belum tersedia' : 'Codex belum terhubung';
   $('connectionStatus').dataset.ready = String(Boolean(models.length));
+  $('connectCodex').hidden = !connection?.canConnect || connection.connected;
+  $('disconnectCodex').hidden = !connection?.canConnect || !connection.connected;
   $('temporaryNotice').hidden = !temporary;
   $('temporaryNotice').textContent = temporary ? connection?.temporaryNotice || '' : '';
   $('emptyTitle').textContent = models.length ? 'Mulai percakapan' : 'Chat dengan Codex';
   $('emptyHint').textContent = models.length ? 'Tulis pesan di bawah untuk memulai.' : !connection
     ? 'Memeriksa koneksi Codex.'
     : connection.connected ? 'Model akan muncul di kolom pesan saat tersedia.'
+    : connection.canConnect ? 'Hubungkan akun OpenAI untuk mulai mengirim pesan.'
     : 'Koneksi Codex memerlukan akses OAuth untuk Solver.me.';
   $('threadActions').hidden = !thread || temporary;
   $('olderMessages').hidden = temporary || !olderMessages;
@@ -521,6 +532,84 @@ $('preferencesForm').addEventListener('submit', async event => {
   } catch (error) { if (signedIn) status('preferencesStatus', error.message, true); }
 });
 
+async function refreshCodex(session) {
+  let state = await api('/codex/status');
+  let available = [], modelError;
+  if (state.connected) {
+    try { available = (await api('/models')).models; }
+    catch (error) { modelError = error.message; }
+    if (!available.length && state.canConnect) state = await api('/codex/status');
+  }
+  if (session !== sessionVersion) return;
+  connection = state; models = available;
+  fillModels();
+  renderThread();
+  if (modelError) status('chatStatus', modelError, true);
+}
+
+async function startCodexLogin() {
+  const session = sessionVersion;
+  $('connectCodex').disabled = true;
+  $('codexAuthorize').removeAttribute('href');
+  $('codexForm').reset();
+  $('codexForm').hidden = true;
+  $('codexRestart').hidden = true;
+  status('codexStatus', 'Membuka sesi OAuth…');
+  if (!$('codexDialog').open) $('codexDialog').showModal();
+  try {
+    const { authorizationUrl } = await api('/codex/connect', { method: 'POST' });
+    if (session !== sessionVersion || !$('codexDialog').open) return;
+    $('codexAuthorize').href = authorizationUrl;
+    $('codexForm').hidden = false;
+    status('codexStatus');
+    $('codexAuthorize').focus();
+  } catch (error) {
+    if (session === sessionVersion && $('codexDialog').open) {
+      status('codexStatus', error.message, true);
+      $('codexRestart').hidden = false;
+    }
+  } finally { if (session === sessionVersion) $('connectCodex').disabled = false; }
+}
+$('connectCodex').addEventListener('click', startCodexLogin);
+$('codexRestart').addEventListener('click', startCodexLogin);
+$('codexForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const session = sessionVersion;
+  const callbackUrl = $('codexCallbackUrl').value;
+  $('codexForm').reset();
+  $('codexFinish').disabled = true;
+  status('codexStatus', 'Memeriksa callback…');
+  try {
+    await api('/codex/complete', { method: 'POST', body: { callbackUrl } });
+    if (session !== sessionVersion) return;
+    $('codexDialog').close();
+    await refreshCodex(session);
+    if (session === sessionVersion && models.length) $('chatPrompt').focus();
+  } catch (error) {
+    if (session === sessionVersion) {
+      status($('codexDialog').open ? 'codexStatus' : 'chatStatus', error.message, true);
+      if ([409,422].includes(error.status) && $('codexDialog').open) {
+        $('codexForm').hidden = true;
+        $('codexRestart').hidden = false;
+        $('codexRestart').focus();
+      }
+    }
+  } finally { if (session === sessionVersion) $('codexFinish').disabled = false; }
+});
+$('disconnectCodex').addEventListener('click', async () => {
+  const session = sessionVersion;
+  $('disconnectCodex').disabled = true;
+  try {
+    const result = await api('/codex/disconnect', { method: 'POST' });
+    if (session !== sessionVersion) return;
+    resetSelection();
+    await refreshCodex(session);
+    if (session === sessionVersion) status('preferencesStatus', result.revoked
+      ? 'Koneksi Codex diputus.' : 'Koneksi Solver.me diputus. OpenAI belum mengonfirmasi pencabutan sesi.', !result.revoked);
+  } catch (error) { if (session === sessionVersion) status('preferencesStatus', error.message, true); }
+  finally { if (session === sessionVersion) $('disconnectCodex').disabled = false; }
+});
+
 async function unlock() {
   signedIn = true;
   const session = ++sessionVersion, version = ++workspaceVersion;
@@ -530,10 +619,11 @@ async function unlock() {
   syncRunning();
   renderThread();
   try {
-    const [state, catalog, prefs] = await Promise.all([api('/codex/status'), api('/models'), api('/preferences')]);
+    const prefs = await api('/preferences');
     if (session !== sessionVersion) return;
-    connection = state; models = catalog.models; preferences = prefs.preferences;
-    fillModels(); renderThread();
+    preferences = prefs.preferences;
+    await refreshCodex(session);
+    if (session !== sessionVersion) return;
     loadHistory();
     const latest = (() => { try { return sessionStorage.getItem('solver-chat-thread'); } catch { return null; } })();
     if (latest && version === workspaceVersion) openThread(latest);
