@@ -25,7 +25,9 @@ async function api(path, { method = 'GET', body, signal } = {}) {
   if (!result.ok) {
     const payload = await result.json().catch(() => null);
     if (signedIn && [401,403].includes(result.status)) lock('Sesi berakhir. Masuk kembali.');
-    throw Object.assign(new Error(payload?.error?.message || 'Permintaan belum berhasil.'), { status: result.status });
+    throw Object.assign(new Error(payload?.error?.message || 'Permintaan belum berhasil.'), {
+      status: result.status, code: payload?.error?.code,
+    });
   }
   return result.status === 204 ? null : result.json();
 }
@@ -122,9 +124,12 @@ function sizeAwareModel() {
 function renderThread() {
   $('threadTitle').textContent = temporary ? 'Chat sementara' : thread?.title || 'Chat AI';
   $('connectionStatus').textContent = models.length ? 'Codex terhubung' : !connection
-    ? 'Memeriksa koneksi…' : connection.connected ? 'Model Codex belum tersedia' : 'Codex belum terhubung';
+    ? 'Memeriksa koneksi…' : connection.reconnect ? 'Sesi ChatGPT berakhir'
+    : connection.connected ? 'Model Codex belum tersedia' : connection.canConnect
+      ? 'Codex belum terhubung' : 'Koneksi ChatGPT belum dikonfigurasi';
   $('connectionStatus').dataset.ready = String(Boolean(models.length));
   $('connectCodex').hidden = !connection?.canConnect || connection.connected;
+  $('connectCodex').textContent = connection?.reconnect ? 'Hubungkan kembali' : 'Hubungkan Codex';
   $('disconnectCodex').hidden = !connection?.canConnect || !connection.connected;
   $('temporaryNotice').hidden = !temporary;
   $('temporaryNotice').textContent = temporary ? connection?.temporaryNotice || '' : '';
@@ -133,7 +138,7 @@ function renderThread() {
     ? 'Memeriksa koneksi Codex.'
     : connection.connected ? 'Model akan muncul di kolom pesan saat tersedia.'
     : connection.canConnect ? 'Hubungkan akun OpenAI untuk mulai mengirim pesan.'
-    : 'Koneksi Codex memerlukan akses OAuth untuk Solver.me.';
+    : 'Kolom pesan aktif setelah koneksi OAuth ChatGPT tersedia di server Solver.me.';
   $('threadActions').hidden = !thread || temporary;
   $('olderMessages').hidden = temporary || !olderMessages;
   $('pinThread').textContent = thread?.pinned ? 'Lepas sematan' : 'Sematkan';
@@ -454,6 +459,9 @@ async function respond({ regenerate } = {}) {
     if (!response.ok) {
       if ([401,403].includes(response.status)) lock('Sesi berakhir. Masuk kembali.');
       const payload = await response.json().catch(() => null);
+      if (payload?.error?.code === 'codex_reconnect_required' && running === current && version === workspaceVersion) {
+        setCodexState({ ...connection, connected: false, reconnect: true });
+      }
       throw new Error(payload?.error?.message || 'Respons model belum tersedia.');
     }
     for await (const data of readSseData(response.body)) {
@@ -532,18 +540,25 @@ $('preferencesForm').addEventListener('submit', async event => {
   } catch (error) { if (signedIn) status('preferencesStatus', error.message, true); }
 });
 
+function setCodexState(state, available = []) {
+  connection = state; models = available;
+  fillModels();
+  renderThread();
+}
+
 async function refreshCodex(session) {
   let state = await api('/codex/status');
   let available = [], modelError;
   if (state.connected) {
     try { available = (await api('/models')).models; }
-    catch (error) { modelError = error.message; }
-    if (!available.length && state.canConnect) state = await api('/codex/status');
+    catch (error) {
+      modelError = error.message;
+      if (error.code === 'codex_reconnect_required') state = { ...state, connected: false, reconnect: true };
+    }
+    if (!available.length && state.canConnect && state.connected) state = await api('/codex/status');
   }
   if (session !== sessionVersion) return;
-  connection = state; models = available;
-  fillModels();
-  renderThread();
+  setCodexState(state, available);
   if (modelError) status('chatStatus', modelError, true);
 }
 
