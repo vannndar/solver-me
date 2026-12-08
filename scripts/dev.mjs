@@ -14,7 +14,10 @@ http.createServer(async (req, res) => {
       init.duplex = 'half';
     }
     const response = await handler.fetch(new Request(`http://${req.headers.host || `localhost:${port}`}${req.url}`, init));
-    res.writeHead(response.status, Object.fromEntries(response.headers));
+    const headers = Object.fromEntries(response.headers);
+    const cookies = response.headers.getSetCookie();
+    if (cookies.length) headers['set-cookie'] = cookies;
+    res.writeHead(response.status, headers);
     if (response.body) await pipeline(Readable.fromWeb(response.body), res);
     else res.end();
   } catch {

@@ -1,6 +1,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { JSDOM } from 'jsdom';
 import { createApplication } from '../lib/web.mjs';
 import { readSseData } from '../web/stream.mjs';
 
@@ -53,4 +55,43 @@ test('leaving the SSE reader cancels the network stream', async () => {
   }, cancel() { cancelled = true; } });
   for await (const _data of readSseData(stream)) break;
   assert.equal(cancelled, true);
+});
+
+test('a fresh device opens the newest active chat and shows each model’s default reasoning', async () => {
+  const [html, source] = await Promise.all(['chat.html', 'chat.mjs'].map(file =>
+    readFile(new URL('../web/' + file, import.meta.url), 'utf8')));
+  const { window } = new JSDOM(html, { url: 'https://solver.example/chat', runScripts: 'outside-only' });
+  const get = id => window.document.getElementById(id);
+  const recent = { id: 'recent', title: 'Terbaru', active_leaf_id: 'answer', updated_at: '2026-12-08T19:00:00Z' };
+  const routes = {
+    '/session': { owner: true },
+    '/preferences': { preferences: {} },
+    '/codex/status': { connected: true },
+    '/models': { models: [
+      { id: 'sol', reasoning: ['low', 'medium'], defaultReasoning: 'medium' },
+      { id: 'astra', reasoning: ['low', 'medium'], defaultReasoning: 'low' },
+    ] },
+    '/threads': { threads: [
+      { ...recent, id: 'pinned', pinned: true, updated_at: '2026-12-07T19:00:00Z' },
+      { ...recent, id: 'archived', archived_at: '2026-12-08T20:00:00Z', updated_at: '2026-12-08T20:00:00Z' },
+      recent,
+    ] },
+    '/threads/recent/messages': { thread: recent, messages: [] },
+  };
+  window.matchMedia = () => ({ matches: false, addEventListener() {} });
+  window.fetch = async path => {
+    const route = path.split('?')[0].slice('/api/chat'.length);
+    assert(routes[route], 'Unexpected Chat AI route ' + route);
+    return Response.json(routes[route]);
+  };
+  try {
+    window.eval(source.replace(/^import .*;$/m, ''));
+    for (let i = 0; i < 10 && get('threadTitle').textContent !== recent.title; i++) await new Promise(setImmediate);
+    assert.equal(get('threadTitle').textContent, recent.title);
+    assert.equal(get('chatReasoning').selectedOptions[0].textContent, 'Bawaan (medium)');
+    get('chatReasoning').value = 'medium';
+    get('chatModel').value = 'astra';
+    get('chatModel').dispatchEvent(new window.Event('change'));
+    assert.equal(get('chatReasoning').selectedOptions[0].textContent, 'Bawaan (low)');
+  } finally { window.close(); }
 });

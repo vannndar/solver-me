@@ -327,7 +327,8 @@ test('owner OAuth profiles validate callbacks, persist credentials, refresh and 
       if (endpoint === backend + '/models?client_version=0.167.1') {
         if (options.headers.authorization === 'Bearer ' + access) return Response.json({ error: { code: 'token_expired' } }, { status: 401 });
         assert.equal(options.headers.authorization, 'Bearer ' + access + '-renewed');
-        return Response.json({ models: [{ slug: model, visibility: 'list', supported_reasoning_levels: [{ effort: 'high' }] },
+        return Response.json({ models: [{ slug: model, visibility: 'list', default_reasoning_level: 'high',
+          supported_reasoning_levels: [{ effort: 'high' }] },
           { slug: 'hidden', visibility: 'hide' }] });
       }
       assert.equal(endpoint, backend + '/responses');
@@ -381,6 +382,7 @@ test('owner OAuth profiles validate callbacks, persist credentials, refresh and 
     assert.equal(status.account.planType, 'plus');
     const catalog = await (await reloaded(request('models'))).json();
     assert.deepEqual(catalog.models.map(entry => [entry.id, entry.reasoning]), [[model, ['high']]]);
+    assert.equal(catalog.models[0].defaultReasoning, 'high');
     assert.equal(rotations, 1);
     const session = createCodexOAuth(loopback, provider).forOwner({ owner, sessionDigest: 'new-process', rpc });
     const events = await Array.fromAsync(session.stream({

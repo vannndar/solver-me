@@ -111,8 +111,9 @@ function sizeAwareModel() {
   const selected = models.find(model => model.id === $('chatModel').value);
   const options = selected?.reasoning ?? [];
   const reasoning = $('chatReasoning').value;
-  $('reasonField').hidden = !options.length;
-  $('chatReasoning').replaceChildren(new Option('Penalaran', ''),
+  $('reasonField').hidden = !options.length && !selected?.defaultReasoning;
+  const defaultLabel = selected?.defaultReasoning ? 'Bawaan (' + selected.defaultReasoning + ')' : 'Bawaan';
+  $('chatReasoning').replaceChildren(new Option(defaultLabel, ''),
     ...options.map(value => new Option(value, value)));
   if (options.includes(reasoning)) $('chatReasoning').value = reasoning;
   $('chatPrompt').disabled = !selected;
@@ -262,7 +263,10 @@ function fillModels() {
   if (models.some(model => model.id === preferences.default_model)) $('chatModel').value = preferences.default_model;
   $('defaultModel').value = preferences.default_model ?? '';
 }
-$('chatModel').addEventListener('change', sizeAwareModel);
+$('chatModel').addEventListener('change', () => {
+  $('chatReasoning').value = '';
+  sizeAwareModel();
+});
 
 function historyItems(rows, append) {
   const list = $('threadList');
@@ -305,6 +309,7 @@ async function loadHistory(append = false) {
     historyPage = page;
     historyItems(result.threads, append);
     $('moreThreads').hidden = !result.more;
+    return result.threads;
   } catch (error) { if (signedIn && version === historyRequest) status('chatStatus', error.message, true); }
 }
 $('chatSearch').addEventListener('input', () => {
@@ -718,16 +723,19 @@ async function unlock() {
   $('chatPrompt').value = '';
   syncRunning();
   renderThread();
+  const history = loadHistory();
   try {
     const prefs = await api('/preferences');
     if (session !== sessionVersion) return;
     preferences = prefs.preferences;
     await refreshCodex(session);
-    if (session !== sessionVersion) return;
-    loadHistory();
-    const latest = (() => { try { return sessionStorage.getItem('solver-chat-thread'); } catch { return null; } })();
-    if (latest && version === workspaceVersion) openThread(latest);
   } catch (error) { if (signedIn && session === sessionVersion) status('chatStatus', error.message, true); }
+  const rows = await history;
+  if (session !== sessionVersion || version !== workspaceVersion) return;
+  const current = (() => { try { return sessionStorage.getItem('solver-chat-thread'); } catch { return null; } })();
+  const recent = rows?.filter(row => !row.archived_at && row.active_leaf_id)
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
+  if (current || recent) openThread(current || recent.id);
 }
 
 $('loginForm').addEventListener('submit', async event => {
