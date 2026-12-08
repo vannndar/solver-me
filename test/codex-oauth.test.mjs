@@ -283,3 +283,115 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
   assert.equal((await call('complete', origin, input)).status, 409);
   assert(await createCodexOAuth(manualConfig, upstream).forOwner({ owner, sessionDigest: 'fresh-instance', rpc }).connected());
 });
+
+test('model discovery supports standard OpenAI data[] catalog, reactive 401 refresh, and partial stream normalization', async () => {
+  const { privateKey, publicKey } = await generateKeyPair('RS256');
+  const key = { ...(await exportJWK(publicKey)), kid: 'test-key-2', alg: 'RS256' };
+  const account = 'https://auth.openai.com';
+  let nonce, pending, saved, claim, refreshCount = 0, modelCalls = 0, streamCalls = 0;
+
+  const upstream = async (url, options) => {
+    const endpoint = String(url);
+    if (endpoint === account + '/.well-known/jwks.json') return Response.json({ keys: [key] });
+    if (endpoint === account + '/api/accounts/oauth/token') {
+      if (options.body.get('grant_type') === 'refresh_token') {
+        refreshCount++;
+        return Response.json({
+          token_type: 'Bearer', access_token: 'fresh-reactive-access-' + refreshCount,
+          refresh_token: 'fresh-reactive-refresh-' + refreshCount, expires_in: 3600,
+        });
+      }
+      const idToken = await new SignJWT({ nonce }).setProtectedHeader({ alg: 'RS256', kid: key.kid })
+        .setIssuer(account).setAudience(config.OPENAI_CODEX_CLIENT_ID).setSubject('owner-fixture')
+        .setIssuedAt().setExpirationTime('5m').sign(privateKey);
+      return Response.json({
+        token_type: 'Bearer', access_token: 'stale-unexpired-access', refresh_token: 'initial-refresh',
+        expires_in: 3600, scope: 'openid chatgpt.tokens.use.direct', id_token: idToken,
+      });
+    }
+    if (endpoint === 'https://api.openai.com/v1/models') {
+      modelCalls++;
+      if (options.headers.authorization === 'Bearer stale-unexpired-access') {
+        return Response.json({ error: { code: 'token_expired' } }, { status: 401 });
+      }
+      assert.equal(options.headers.authorization, 'Bearer fresh-reactive-access-1');
+      return Response.json({
+        data: [
+          { id: 'gpt-5.1-codex', supported_reasoning_efforts: ['low', 'medium', 'high'] },
+          { id: 'o3-mini' },
+          { id: 'gpt-4o' },
+          { id: 'text-embedding-3-large' },
+        ],
+      });
+    }
+    if (endpoint === 'https://api.openai.com/v1/responses') {
+      streamCalls++;
+      if (streamCalls === 1) {
+        return new Response(
+          'data: {"type":"response.output_text.delta","delta":"Sebagian"}\n\ndata: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}\n\n',
+          { headers: { 'content-type': 'text/event-stream' } },
+        );
+      }
+      return new Response(
+        'data: {"type":"response.completed","response":{"output":[{"content":[{"type":"output_text","text":"Lengkap tanpa delta"}]}]}}\n\n',
+        { headers: { 'content-type': 'text/event-stream' } },
+      );
+    }
+    assert.fail('Unexpected upstream endpoint: ' + endpoint);
+  };
+
+  const rpc = async (name, input) => {
+    if (name === 'chat_codex_pending') {
+      if (input.p_value) { pending = input; return 'started'; }
+      const value = pending?.p_value ?? null;
+      pending = null;
+      return value;
+    }
+    if (input.p_action === 'get') return saved;
+    if (input.p_action === 'claim') { if (claim) return null; claim = input.p_claim; return saved; }
+    if (['save', 'commit'].includes(input.p_action)) {
+      claim = undefined;
+      return saved = { value: input.p_value, refreshAt: input.p_refresh_at };
+    }
+    claim = undefined;
+    return saved;
+  };
+
+  const oauth = createCodexOAuth(config, upstream);
+  const session = oauth.forOwner({ owner, sessionDigest: 'reactive-session', rpc });
+  const { authorizationUrl } = await session.start();
+  const parsed = new URL(authorizationUrl);
+  nonce = parsed.searchParams.get('nonce');
+  await session.finish(config.OPENAI_CODEX_REDIRECT_URI + '?code=ok-code&state=' + parsed.searchParams.get('state'));
+
+  // Access token has future refreshAt, yet upstream returns 401 -> must refresh reactively once!
+  const signal = new AbortController().signal;
+  const models = await session.models(signal);
+  assert.equal(refreshCount, 1);
+  assert.equal(modelCalls, 2);
+  assert.deepEqual(models.map(m => [m.id, m.reasoning]), [
+    ['gpt-5.1-codex', ['low', 'medium', 'high']],
+    ['o3-mini', ['low', 'medium', 'high']],
+    ['gpt-4o', []],
+  ]);
+
+  // response.incomplete yields partial marker cleanly
+  const partialEvents = [];
+  for await (const ev of session.stream({ model: 'gpt-5.1-codex', messages: [{ role: 'user', content: 'Hi' }], signal })) {
+    partialEvents.push(ev);
+  }
+  assert.deepEqual(partialEvents, [
+    { type: 'text.delta', delta: 'Sebagian' },
+    { type: 'response.incomplete', reason: 'max_output_tokens' },
+  ]);
+
+  // response.completed without prior deltas still emits output text cleanly
+  const fallbackEvents = [];
+  for await (const ev of session.stream({ model: 'gpt-5.1-codex', messages: [{ role: 'user', content: 'Hi' }], signal })) {
+    fallbackEvents.push(ev);
+  }
+  assert.deepEqual(fallbackEvents, [
+    { type: 'text.delta', delta: 'Lengkap tanpa delta' },
+    { type: 'response.completed' },
+  ]);
+});
