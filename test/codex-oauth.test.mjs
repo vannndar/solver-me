@@ -341,11 +341,10 @@ test('owner OAuth profiles validate callbacks, persist credentials, refresh and 
       assert.deepEqual(data.input[0], { type: 'additional_tools', role: 'developer', tools: [] });
       assert.deepEqual(data.input.at(-1).content, [{ type: 'input_text', text: 'Halo' }]);
       assert.deepEqual(data.reasoning, { effort: 'high', context: 'all_turns' });
-      return new Response(
+      return new Response(new TextEncoder().encode(
         'event: response.output_text.delta\ndata: {"delta":"Hai"}\n\n' +
         'data: {"event":"response.done","data":{"response":{"usage":{"input_tokens":3,"output_tokens":1}}}}\n\n',
-        { headers: { 'content-type': 'text/event-stream' } },
-      );
+      ));
     };
     const handler = makeApp(loopback, provider);
     const request = (path, method = 'GET', body = undefined, cookie = sessionToken) => new Request(origin + '/api/chat/' + path, {
