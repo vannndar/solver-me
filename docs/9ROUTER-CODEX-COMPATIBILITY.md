@@ -1,5 +1,7 @@
 # Solver.me — 9Router Codex Backend Compatibility Matrix
 
+This matrix records the historical HTTPS-only baseline. See the [current Codex architecture](CODEX-AUTH-ARCHITECTURE.md) for the loopback implementation.
+
 - **Baseline Solver.me commit:** `d422567196b08d96ca343bf51fd254e7aeab7643`
 - **Upstream reference repository:** `https://github.com/decolua/9router`
 - **Inspected upstream commit SHA:** `1f3117cd4102fa576654301a7d7f7b207361492b` (`2026-12-05`, `v0.5.128`)
