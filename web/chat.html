@@ -46,7 +46,7 @@
             <button id="temporary" class="quiet" type="button" aria-pressed="false" hidden>Sementara</button>
             <button id="openCodexDiagnostics" class="quiet icon-button" type="button" aria-label="Diagnostik Codex" title="Diagnostik Codex"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-6 4 12 3-6h6"/></svg></button>
             <button id="openPreferences" class="quiet icon-button" type="button" aria-label="Pengaturan chat" title="Pengaturan chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6m8 4v6"/></svg></button>
-            <button id="logout" class="quiet" type="button">Keluar</button>
+            <button id="logout" class="quiet" type="button" title="Keluar dari Chat AI di perangkat ini">Keluar</button>
           </div>
         </header>
         <div class="chat-thread" id="chatThread" tabindex="-1">
@@ -115,7 +115,7 @@
         <label id="defaultModelField" hidden>Model awal <select id="defaultModel"></select></label>
         <button class="primary wide" type="submit">Simpan</button>
       </form>
-      <button id="disconnectCodex" class="quiet" type="button" hidden>Putuskan koneksi Codex</button>
+      <button id="disconnectCodex" class="quiet" type="button" hidden>Putuskan Codex di semua perangkat</button>
       <p id="preferencesStatus" class="status" role="status" hidden></p>
     </dialog>
     <dialog id="renameDialog" aria-labelledby="renameTitle">

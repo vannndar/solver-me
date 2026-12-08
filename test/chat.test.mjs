@@ -147,6 +147,72 @@ test('owner cookie is private, session fails closed, mutation Origin is checked 
   assert.deepEqual(missing.calls, []);
 });
 
+test('owner refresh survives an expired access cookie and logout revokes only its device', async () => {
+  const sessions = new Set();
+  const deviceIds = [owner, other];
+  let passwordLogins = 0, refreshes = 0;
+  const access = (id, rotation) => 'e30.' +
+    Buffer.from(JSON.stringify({ session_id: id, rotation })).toString('base64url') + '.fixture';
+  const session = (id, rotation) => Response.json({
+    user: { id: owner }, expires_in: 3600, access_token: access(id, rotation),
+    refresh_token: 'refresh-' + id + '-' + rotation,
+  });
+  const handler = createChat({ env, fetchImpl: async (url, init) => {
+    const path = url.pathname;
+    if (path === '/auth/v1/token' && url.searchParams.get('grant_type') === 'password') {
+      return session(deviceIds[passwordLogins++], 0);
+    }
+    if (path === '/auth/v1/token') {
+      assert.deepEqual(JSON.parse(init.body), { refresh_token: 'refresh-' + owner + '-0' });
+      refreshes++;
+      return session(owner, 1);
+    }
+    if (path === '/auth/v1/user') return Response.json({ id: owner });
+    if (path === '/auth/v1/logout') {
+      assert.equal(url.searchParams.get('scope'), 'local');
+      return new Response(null, { status: 204 });
+    }
+    if (path.endsWith('/chat_owner_login_allowed')) return Response.json(true);
+    if (path.endsWith('/chat_session_action')) {
+      const { p_action: action, p_digest: key } = JSON.parse(init.body);
+      if (action === 'start_device') return Response.json(Boolean(sessions.add(key)));
+      if (action === 'logout') return Response.json(sessions.delete(key));
+      assert.equal(action, 'verify');
+      return Response.json(sessions.has(key));
+    }
+    assert.equal(path, '/rest/v1/chat_threads');
+    const bearer = init.headers.get('authorization');
+    assert(['Bearer ' + access(owner, 1), 'Bearer ' + access(other, 0)].includes(bearer));
+    return Response.json([{ id: requestId, title: 'Percakapan tersimpan' }]);
+  } });
+  const login = () => handler(makeRequest('/login', { method: 'POST', body: { password: ownerPassword } }));
+  const cookiePair = response => response.headers.getSetCookie().map(value => value.split(';')[0]);
+  const call = (path, cookies, method = 'GET') => handler(new Request(origin + '/api/chat' + path, {
+    method, headers: { origin, cookie: cookies.join('; ') },
+  }));
+
+  const first = await login();
+  const second = await login();
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.equal(sessions.size, 2);
+  assert.match(first.headers.getSetCookie()[1], /^__Host-solver-session-refresh=.*; Path=\/; Max-Age=2592000; HttpOnly; SameSite=Strict; Secure$/);
+  assert.equal((await call('/session', cookiePair(first))).status, 200);
+
+  const renewed = await call('/threads', [cookiePair(first)[1]]);
+  assert.equal(renewed.status, 200);
+  assert.equal((await renewed.json()).threads[0].id, requestId);
+  assert.match(cookiePair(renewed)[1], /-1$/);
+  assert.equal(refreshes, 1);
+
+  const logout = await call('/logout', cookiePair(renewed), 'POST');
+  assert.equal(logout.status, 200);
+  assert.equal(logout.headers.getSetCookie().filter(value => value.includes('Max-Age=0')).length, 2);
+  assert.equal((await call('/session', [cookiePair(first)[1]])).status, 401);
+  assert.equal(refreshes, 1);
+  assert.equal((await call('/threads', cookiePair(second))).status, 200);
+});
+
 test('temporary inference streams incrementally without storing messages, even after cancellation', async () => {
   let used;
   let aborted;
@@ -190,7 +256,7 @@ test('persistent stream records a completed branch and excludes previously stopp
   ];
   const saved = [];
   const h = harness({ provider: {
-    models: () => [{ id: 'fixture-model', reasoning: ['low'] }],
+    models: () => [{ id: 'fixture-model', reasoning: ['low'], defaultReasoning: 'low' }],
     async *stream(input) {
       assert.deepEqual(input.messages.map(message => message.content), ['Pertama', 'Lengkap', 'Ketiga']);
       assert.equal(input.reasoning, 'low');
@@ -214,7 +280,7 @@ test('persistent stream records a completed branch and excludes previously stopp
   } });
   await h.login();
   const res = await h.handler(makeRequest('/respond', { access: token, method: 'POST', body: {
-    requestId, modelId: 'fixture-model', threadId: owner, parentId: other, reasoning: 'low', content: 'Ketiga',
+    requestId, modelId: 'fixture-model', threadId: owner, parentId: other, content: 'Ketiga',
   } }));
   const events = [];
   for await (const data of readSseData(res.body)) events.push(JSON.parse(data));
