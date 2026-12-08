@@ -34,9 +34,9 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
   const account = 'https://auth.openai.com';
   const permission = 'chatgpt.tokens.use.direct';
   let nonce, challenge, grantScope = 'openid', pending, saved, refreshCount = 0, refreshRevoked, exchangeCount = 0;
-  let refreshDenied = false;
+  let refreshDenied = false, responses = 0, upstreamStatus = 200, interrupted = false;
   const access = 'fixture-access-private', refresh = 'fixture-refresh-private';
-  const oauth = createCodexOAuth(config, async (url, options) => {
+  const upstream = async (url, options) => {
     assert.notEqual(options.redirect, 'follow');
     const endpoint = String(url);
     if (endpoint === account + '/.well-known/jwks.json') return Response.json({ keys: [key] });
@@ -67,15 +67,19 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
     }
     if (endpoint === 'https://api.openai.com/v1/responses') {
       assert.equal(options.headers.authorization, 'Bearer ' + access + '-renewed');
-      assert.deepEqual(JSON.parse(options.body), { model: 'fixture-codex', input: [{ role: 'user', content: 'Halo' }], store: false, stream: true });
-      return new Response('data: {"type":"response.output_text.delta","delta":"Hai"}\n\ndata: {"type":"response.completed"}\n\n', {
+      const input = responses++ === 0 ? 'Halo' : 'Balas dengan satu kata: OK.';
+      assert.deepEqual(JSON.parse(options.body), { model: 'fixture-codex', input: [{ role: 'user', content: input }], store: false, stream: true });
+      if (upstreamStatus !== 200) return Response.json({ error: { message: 'private-upstream-error' } }, { status: upstreamStatus });
+      const end = interrupted ? '' : 'data: {"type":"response.completed"}\n\n';
+      return new Response('data: {"type":"response.output_text.delta","delta":"Hai"}\n\n' + end, {
         headers: { 'content-type': 'text/event-stream' },
       });
     }
     assert.equal(endpoint, account + '/api/accounts/oauth/revoke');
     refreshRevoked = options.body.get('token');
     return new Response('');
-  });
+  };
+  const oauth = createCodexOAuth(config, upstream);
 
   let claim;
   const rpc = async (name, input, options) => {
@@ -144,6 +148,63 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
   }
   assert.deepEqual(events, [{ type: 'text.delta', delta: 'Hai' }, { type: 'response.completed' }]);
   assert.equal(refreshCount, 1);
+
+  const sessionToken = 'test.jwt.owner';
+  const app = createChat({ env: {
+    ...config, SUPABASE_URL: 'https://solver-test.supabase.co', SUPABASE_SECRET_KEY: 'sb_secret_fixture',
+    SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture', OWNER_USER_ID: owner, OWNER_AUTH_EMAIL: 'owner@example.test',
+    OWNER_AUTH_PASSWORD: 'internal-password-fixture-with-32-plus-characters', OWNER_LOGIN_PASSWORD: 'owner-password-fixture',
+  }, fetchImpl: async (url, options) => {
+    if (!String(url).startsWith('https://solver-test.supabase.co/')) return upstream(url, options);
+    if (url.pathname === '/auth/v1/user') {
+      assert.equal(options.headers.get('authorization'), 'Bearer ' + sessionToken);
+      return Response.json({ id: owner });
+    }
+    if (url.pathname === '/rest/v1/rpc/chat_session_action') return Response.json(true);
+    assert.equal(url.pathname, '/rest/v1/rpc/chat_codex_connection');
+    assert.equal(options.headers.get('apikey'), 'sb_secret_fixture');
+    return Response.json(await rpc('chat_codex_connection', JSON.parse(options.body), { service: true }));
+  } });
+  const diagnose = async (method, data) => {
+    const path = method === 'POST' ? '/test' : '/diagnostics';
+    const result = await app(new Request(origin + '/api/chat/codex' + path, {
+      method, headers: { origin, cookie: '__Host-solver-session=' + sessionToken },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    }));
+    assert.equal(result.status, 200);
+    const payload = await result.text();
+    assert(!payload.includes('private-upstream-error') && !payload.includes(access) && !payload.includes(refresh));
+    return JSON.parse(payload);
+  };
+  const before = await diagnose('GET');
+  assert(before.connected && !before.ready);
+  assert.equal(before.steps.inference, 'pending');
+  assert.equal(responses, 1);
+  const ready = await diagnose('POST', { modelId: 'fixture-codex' });
+  assert(ready.connected && ready.ready);
+  assert.equal(ready.model, 'fixture-codex');
+  assert(Object.values(ready.steps).every(step => step === 'passed'));
+  const unavailable = await diagnose('POST', { modelId: 'fixture-hidden' });
+  assert.equal(unavailable.error.stage, 'models');
+  assert.equal(unavailable.error.code, 'MODEL_UNAVAILABLE');
+  assert.equal(responses, 2);
+  for (const [status, code] of [[403, 'PROVIDER_AUTHORIZATION_FAILED'], [429, 'USAGE_LIMIT_REACHED']]) {
+    upstreamStatus = status;
+    const denied = await diagnose('POST', {});
+    assert(!denied.ready);
+    assert.equal(denied.error.stage, 'inference');
+    assert.equal(denied.error.code, code);
+    assert.equal(denied.error.httpStatus, status);
+    assert.equal(denied.steps.streaming, 'pending');
+  }
+  upstreamStatus = 200;
+  interrupted = true;
+  const partial = await diagnose('POST', {});
+  assert(!partial.ready);
+  assert.equal(partial.steps.inference, 'passed');
+  assert.equal(partial.error.stage, 'streaming');
+  assert.equal(partial.error.code, 'STREAM_INTERRUPTED');
+
   assert(await session.disconnect());
   assert.equal(refreshRevoked, refresh + '-renewed');
   assert(!await session.connected());

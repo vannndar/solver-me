@@ -44,6 +44,7 @@
           <div class="chat-title"><h1 id="threadTitle">Chat AI</h1><p id="connectionStatus" role="status"></p></div>
           <div class="toolbar-actions">
             <button id="temporary" class="quiet" type="button" aria-pressed="false" hidden>Sementara</button>
+            <button id="openCodexDiagnostics" class="quiet icon-button" type="button" aria-label="Diagnostik Codex" title="Diagnostik Codex"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-6 4 12 3-6h6"/></svg></button>
             <button id="openPreferences" class="quiet icon-button" type="button" aria-label="Pengaturan chat" title="Pengaturan chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6m8 4v6"/></svg></button>
             <button id="logout" class="quiet" type="button">Keluar</button>
           </div>
@@ -88,14 +89,23 @@
     </section>
     <dialog id="codexDialog" aria-labelledby="codexDialogTitle">
       <form method="dialog" class="dialog-heading"><h2 id="codexDialogTitle">Hubungkan Codex</h2><button>Tutup</button></form>
-      <form id="codexForm" hidden>
-        <a id="codexAuthorize" target="_blank" rel="noopener noreferrer">Login ke OpenAI</a>
-        <label for="codexCallbackUrl">URL callback dari OpenAI</label>
-        <input id="codexCallbackUrl" type="url" autocomplete="off" spellcheck="false" maxlength="8192" required>
-        <button id="codexFinish" class="primary" type="submit">Hubungkan</button>
-      </form>
+      <a id="codexAuthorize" target="_blank" rel="noopener noreferrer" hidden>Login ke OpenAI</a>
+      <details id="codexManual" hidden>
+        <summary>Tempel URL callback</summary>
+        <form id="codexForm">
+          <label for="codexCallbackUrl">URL callback dari OpenAI</label>
+          <input id="codexCallbackUrl" type="url" autocomplete="off" spellcheck="false" maxlength="8192" required>
+          <button id="codexFinish" class="primary" type="submit">Hubungkan</button>
+        </form>
+      </details>
       <p id="codexStatus" class="status" role="status" hidden></p>
       <button id="codexRestart" class="quiet" type="button" hidden>Mulai login lagi</button>
+    </dialog>
+    <dialog id="codexDiagnostics" aria-labelledby="codexDiagnosticsTitle">
+      <form method="dialog" class="dialog-heading"><h2 id="codexDiagnosticsTitle">Diagnostik Codex</h2><button>Tutup</button></form>
+      <dl id="codexSteps"></dl>
+      <p id="codexResult" class="status" role="status" hidden></p>
+      <button id="testCodex" class="primary" type="button" disabled>Tes inference</button>
     </dialog>
     <dialog id="preferencesDialog" aria-labelledby="preferencesTitle">
       <form method="dialog" class="dialog-heading"><h2 id="preferencesTitle">Pengaturan chat</h2><button>Batal</button></form>

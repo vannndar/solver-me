@@ -49,7 +49,7 @@ body.chat-page {
 .chat-title { min-width: 0; flex: 1; }
 .chat-title h1 { font-size: 17px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 #connectionStatus { color: var(--muted); font-size: 12px; margin-top: 3px; }
-#connectionStatus[data-ready="true"] { color: var(--positive); }
+#connectionStatus[data-connected="true"] { color: var(--positive); }
 .toolbar-actions { display: flex; gap: 5px; align-items: center; }
 #temporary[aria-pressed="true"] { background: var(--chat-tint); color: var(--text); }
 .icon-button { display: grid; place-items: center; width: 44px; height: 44px; flex: 0 0 auto; padding: 0; }
@@ -96,7 +96,11 @@ body.chat-page {
 #codexForm { display: grid; gap: 10px; }
 #codexAuthorize { color: var(--chat-accent); width: fit-content; min-height: 44px; padding: 10px 0; }
 #codexCallbackUrl { font-size: 16px; }
-#codexStatus, #disconnectCodex { margin-top: 10px; }
+#codexStatus, #disconnectCodex, #codexManual, #testCodex { margin-top: 10px; }
+#codexManual summary { min-height: 44px; padding-block: 10px; }
+#codexSteps { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; margin-block: 12px; }
+#codexSteps dd { margin: 0; text-align: end; color: var(--muted); }
+#codexResult { overflow-wrap: anywhere; }
 #chatForm { border: 1px solid var(--border); padding: 8px; background: var(--surface); border-radius: 16px; }
 #chatForm:focus-within { border-color: var(--chat-accent); }
 #chatPrompt { display: block; width: 100%; min-height: 52px; max-height: 25dvh; border: 0; outline: 0; border-radius: 0; font-size: 16px; }
