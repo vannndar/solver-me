@@ -16,9 +16,11 @@ const owner = 'b786e638-50f5-427a-b576-81674868be53';
 const stateHash = value => createHash('sha256').update(value).digest('hex');
 
 test('OAuth requires an issued client and an exact HTTPS callback', async () => {
-  assert.equal(createCodexOAuth({}), null);
-  assert.equal(createCodexOAuth({ ...config, OPENAI_CODEX_CLIENT_ID: 'dynamic_agent_client' }), null);
-  assert.equal(createCodexOAuth({ ...config, OPENAI_CODEX_REDIRECT_URI: 'http://localhost:1455/auth/callback' }), null);
+  assert.throws(() => createCodexOAuth({}), { code: 'OAUTH_NOT_CONFIGURED' });
+  assert.throws(() => createCodexOAuth({ ...config, OPENAI_CODEX_CLIENT_ID: 'dynamic_agent_client' }), { code: 'OAUTH_CLIENT_INVALID' });
+  assert.throws(() => createCodexOAuth({ ...config, OPENAI_CODEX_REDIRECT_URI: 'http://localhost:1455/auth/callback' }), { code: 'CALLBACK_MISMATCH' });
+  assert.throws(() => createCodexOAuth({ ...config, CODEX_AUTH_MODE: 'loopback' }), { code: 'OAUTH_PROFILE_RESTRICTED' });
+  assert.throws(() => createCodexOAuth({ ...config, APP_ORIGIN: 'https://other.example' }), { code: 'CALLBACK_MISMATCH' });
   const app = createChat({ env: config, fetchImpl: () => assert.fail('request escaped the check') });
   const reply = await app(new Request(config.OPENAI_CODEX_REDIRECT_URI + '?code=private-code&state=private-state'));
   assert.equal(reply.status, 200);
@@ -34,7 +36,8 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
   const account = 'https://auth.openai.com';
   const permission = 'chatgpt.tokens.use.direct';
   let nonce, challenge, grantScope = 'openid', pending, saved, refreshCount = 0, refreshRevoked, exchangeCount = 0;
-  let refreshDenied = false, responses = 0, upstreamStatus = 200, interrupted = false;
+  let refreshDenied = false, responses = 0, catalogRequests = 0, upstreamStatus = 200, interrupted = false;
+  let expectedRedirect = config.OPENAI_CODEX_REDIRECT_URI;
   const access = 'fixture-access-private', refresh = 'fixture-refresh-private';
   const upstream = async (url, options) => {
     assert.notEqual(options.redirect, 'follow');
@@ -51,7 +54,7 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
         return Response.json({ token_type: 'Bearer', access_token: access + '-renewed', refresh_token: refresh + '-renewed', expires_in: 3600 });
       }
       exchangeCount++;
-      assert.equal(options.body.get('redirect_uri'), config.OPENAI_CODEX_REDIRECT_URI);
+      assert.equal(options.body.get('redirect_uri'), expectedRedirect);
       assert.equal(createHash('sha256').update(options.body.get('code_verifier')).digest('base64url'), challenge);
       const idToken = await new SignJWT({ nonce }).setProtectedHeader({ alg: 'RS256', kid: key.kid })
         .setIssuer(account).setAudience(config.OPENAI_CODEX_CLIENT_ID).setSubject('owner-fixture')
@@ -59,16 +62,23 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
       return Response.json({ token_type: 'Bearer', access_token: access, refresh_token: refresh, expires_in: 3600, scope: grantScope, id_token: idToken });
     }
     if (endpoint === 'https://api.openai.com/v1/models') {
+      catalogRequests++;
       assert.equal(options.headers.authorization, 'Bearer ' + access + '-renewed');
       return Response.json({ models: [
         { slug: 'fixture-hidden', visibility: 'hidden' },
-        { slug: 'fixture-codex', display_name: 'Fixture Codex', visibility: 'list' },
+        { slug: 'fixture-codex', display_name: 'Fixture Codex', visibility: 'list',
+          supported_reasoning_levels: [{ effort: 'medium' }, { effort: 'high' }, { unexpected: 'ignore' }, { effort: 'medium' }],
+          input_modalities: ['text', 'image'], context_window: 10_000 },
+        { slug: 'fixture-no-metadata', visibility: 'list' },
       ] });
     }
     if (endpoint === 'https://api.openai.com/v1/responses') {
       assert.equal(options.headers.authorization, 'Bearer ' + access + '-renewed');
-      const input = responses++ === 0 ? 'Halo' : 'Balas dengan satu kata: OK.';
-      assert.deepEqual(JSON.parse(options.body), { model: 'fixture-codex', input: [{ role: 'user', content: input }], store: false, stream: true });
+      const chat = responses++ === 0;
+      assert.deepEqual(JSON.parse(options.body), {
+        model: 'fixture-codex', input: [{ role: 'user', content: chat ? 'Halo' : 'Balas dengan satu kata: OK.' }],
+        store: false, stream: true, ...(chat && { reasoning: { effort: 'medium' } }),
+      });
       if (upstreamStatus !== 200) return Response.json({ error: { message: 'private-upstream-error' } }, { status: upstreamStatus });
       const end = interrupted ? '' : 'data: {"type":"response.completed"}\n\n';
       return new Response('data: {"type":"response.output_text.delta","delta":"Hai"}\n\n' + end, {
@@ -114,7 +124,11 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
   const session = oauth.forOwner({ owner, sessionDigest: 'session-fixture', rpc });
   const other = oauth.forOwner({ owner, sessionDigest: 'different-session', rpc });
   const start = async () => {
-    const url = new URL(await session.start());
+    const { authorizationUrl, callbackMode, transactionId, expiresIn } = await session.start();
+    assert.equal(callbackMode, 'automatic');
+    assert.equal(expiresIn, 600);
+    assert.match(transactionId, /^[A-Za-z0-9_-]{43}$/);
+    const url = new URL(authorizationUrl);
     assert.equal(url.origin, account);
     assert.equal(url.searchParams.get('redirect_uri'), config.OPENAI_CODEX_REDIRECT_URI);
     assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
@@ -141,17 +155,27 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
   assert(!saved.value.includes(access) && !saved.value.includes(refresh));
   saved.refreshAt = '2000-01-01T00:00:00Z';
   const signal = new AbortController().signal;
-  assert.deepEqual(await session.models(signal), [{ id: 'fixture-codex', label: 'Fixture Codex' }]);
+  const models = await session.models(signal);
+  assert.deepEqual(models, [
+    { id: 'fixture-codex', label: 'Fixture Codex', reasoning: ['medium', 'high'], contextWindow: 10_000,
+      capabilities: { streaming: true, imageInput: true, fileInput: null, tools: null } },
+    { id: 'fixture-no-metadata', label: 'fixture-no-metadata', reasoning: [], contextWindow: null,
+      capabilities: { streaming: true, imageInput: null, fileInput: null, tools: null } },
+  ]);
+  assert.deepEqual(await session.models(signal), models);
+  assert.equal(catalogRequests, 1);
+  assert.deepEqual(await session.models(signal, { fresh: true }), models);
+  assert.equal(catalogRequests, 2);
   const events = [];
-  for await (const event of session.stream({ model: 'fixture-codex', messages: [{ role: 'user', content: 'Halo' }], signal })) {
+  for await (const event of session.stream({ model: 'fixture-codex', reasoning: 'medium', messages: [{ role: 'user', content: 'Halo' }], signal })) {
     events.push(event);
   }
   assert.deepEqual(events, [{ type: 'text.delta', delta: 'Hai' }, { type: 'response.completed' }]);
   assert.equal(refreshCount, 1);
 
   const sessionToken = 'test.jwt.owner';
-  const app = createChat({ env: {
-    ...config, SUPABASE_URL: 'https://solver-test.supabase.co', SUPABASE_SECRET_KEY: 'sb_secret_fixture',
+  const makeApp = profile => createChat({ env: {
+    ...profile, SUPABASE_URL: 'https://solver-test.supabase.co', SUPABASE_SECRET_KEY: 'sb_secret_fixture',
     SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture', OWNER_USER_ID: owner, OWNER_AUTH_EMAIL: 'owner@example.test',
     OWNER_AUTH_PASSWORD: 'internal-password-fixture-with-32-plus-characters', OWNER_LOGIN_PASSWORD: 'owner-password-fixture',
   }, fetchImpl: async (url, options) => {
@@ -161,10 +185,15 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
       return Response.json({ id: owner });
     }
     if (url.pathname === '/rest/v1/rpc/chat_session_action') return Response.json(true);
-    assert.equal(url.pathname, '/rest/v1/rpc/chat_codex_connection');
+    if (url.pathname === '/rest/v1/chat_messages') {
+      assert.equal(options.method, 'GET');
+      assert.equal(url.searchParams.get('status'), 'eq.completed');
+      return Response.json([{ id: 'existing-assistant-fixture' }]);
+    }
     assert.equal(options.headers.get('apikey'), 'sb_secret_fixture');
-    return Response.json(await rpc('chat_codex_connection', JSON.parse(options.body), { service: true }));
+    return Response.json(await rpc(url.pathname.slice('/rest/v1/rpc/'.length), JSON.parse(options.body), { service: true }));
   } });
+  const app = makeApp(config);
   const diagnose = async (method, data) => {
     const path = method === 'POST' ? '/test' : '/diagnostics';
     const result = await app(new Request(origin + '/api/chat/codex' + path, {
@@ -214,4 +243,43 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
   refreshDenied = true;
   await assert.rejects(session.models(signal), { status: 409, code: 'codex_reconnect_required' });
   assert(!await session.connected());
+
+  expectedRedirect = 'https://callback.solver.example/api/chat/codex/callback';
+  const manualConfig = { ...config, APP_ORIGIN: origin, CODEX_AUTH_MODE: 'manual', OPENAI_CODEX_REDIRECT_URI: expectedRedirect };
+  const manual = makeApp(manualConfig);
+  const call = (path, source = origin, body) => manual(new Request(source + '/api/chat/codex/' + path, {
+    method: 'POST', headers: { origin: source, cookie: '__Host-solver-session=' + sessionToken },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }));
+  assert.equal((await manual(new Request(config.OPENAI_CODEX_REDIRECT_URI))).status, 401);
+  assert.equal((await call('connect', 'https://callback.solver.example')).status, 503);
+  const started = await call('connect');
+  assert.equal(started.status, 200);
+  const manualStart = await started.json();
+  assert.equal(manualStart.callbackMode, 'manual');
+  const url = new URL(manualStart.authorizationUrl);
+  nonce = url.searchParams.get('nonce');
+  challenge = url.searchParams.get('code_challenge');
+  const state = url.searchParams.get('state');
+  const manualCallback = expectedRedirect + '?code=fixture-code&state=' + state;
+  const manualPage = await manual(new Request(manualCallback));
+  assert.equal(manualPage.status, 200);
+  const callbackMarkup = await manualPage.text();
+  assert.match(callbackMarkup, /Salin URL lengkap/);
+  assert.doesNotMatch(callbackMarkup, /fixture-code|<script/);
+  assert.equal(manualPage.headers.get('referrer-policy'), 'no-referrer');
+  const countBeforeExchange = exchangeCount;
+  assert.equal((await call('complete', origin, { callbackUrl: manualCallback })).status, 400);
+  assert.equal((await call('complete', origin, { transactionId: 'wrong', callbackUrl: manualCallback })).status, 400);
+  assert.equal((await call('complete', origin, {
+    transactionId: manualStart.transactionId, callbackUrl: manualCallback.replace('/codex/callback', '/codex/wrong'),
+  })).status, 400);
+  assert.equal((await call('complete', origin, {
+    transactionId: manualStart.transactionId, callbackUrl: manualCallback + '&state=' + state,
+  })).status, 400);
+  assert.equal(exchangeCount, countBeforeExchange);
+  const input = { transactionId: manualStart.transactionId, callbackUrl: manualCallback };
+  assert.equal((await call('complete', origin, input)).status, 200);
+  assert.equal((await call('complete', origin, input)).status, 409);
+  assert(await createCodexOAuth(manualConfig, upstream).forOwner({ owner, sessionDigest: 'fresh-instance', rpc }).connected());
 });

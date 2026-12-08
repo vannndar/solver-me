@@ -9,7 +9,7 @@ let signedIn = false, workspaceVersion = 0, historyRequest = 0, sessionVersion =
 let thread, messages = [], activeLeaf, models = [], preferences = {}, connection = null;
 let temporary = false, transient = [], historyOpen = !compact.matches, running, editing, historyPage = 0;
 let messagePage = 0, olderMessages = false;
-let renderModule, searchTimer;
+let renderModule, searchTimer, codexTransactionId;
 
 function status(id, message = '', error = false) {
   $(id).textContent = message;
@@ -26,7 +26,7 @@ async function api(path, { method = 'GET', body, signal } = {}) {
     const payload = await result.json().catch(() => null);
     if (signedIn && [401,403].includes(result.status)) lock('Sesi berakhir. Masuk kembali.');
     throw Object.assign(new Error(payload?.error?.message || 'Permintaan belum berhasil.'), {
-      status: result.status, code: payload?.error?.code, httpStatus: payload?.error?.httpStatus,
+      status: result.status, code: payload?.error?.code, httpStatus: payload?.error?.httpStatus, stage: payload?.error?.stage,
     });
   }
   return result.status === 204 ? null : result.json();
@@ -58,6 +58,7 @@ dialogFocus('renameDialog', 'renameThread');
 dialogFocus('codexDialog', 'connectCodex');
 dialogFocus('codexDiagnostics', 'openCodexDiagnostics');
 $('codexDialog').addEventListener('close', () => {
+  codexTransactionId = undefined;
   $('codexForm').reset();
   $('codexAuthorize').removeAttribute('href');
 });
@@ -127,7 +128,8 @@ function renderThread() {
   $('connectionStatus').textContent = models.length ? 'Codex terhubung' : !connection
     ? 'Memeriksa koneksi…' : connection.reconnect ? 'Sesi ChatGPT berakhir'
     : connection.connected ? 'Model Codex belum tersedia' : connection.canConnect
-      ? 'Codex belum terhubung' : 'Koneksi ChatGPT belum dikonfigurasi';
+      ? 'Codex belum terhubung' : connection.setupIssue?.code === 'OAUTH_PROFILE_RESTRICTED'
+        ? 'Profil loopback belum tersedia' : 'Koneksi ChatGPT belum dikonfigurasi';
   $('connectionStatus').dataset.connected = String(Boolean(models.length));
   $('connectCodex').hidden = !connection?.canConnect || connection.connected;
   $('connectCodex').textContent = connection?.reconnect ? 'Hubungkan kembali' : 'Hubungkan Codex';
@@ -139,7 +141,7 @@ function renderThread() {
     ? 'Memeriksa koneksi Codex.'
     : connection.connected ? 'Model akan muncul di kolom pesan saat tersedia.'
     : connection.canConnect ? 'Hubungkan akun OpenAI untuk mulai mengirim pesan.'
-    : 'Kolom pesan aktif setelah koneksi OAuth ChatGPT tersedia di server Solver.me.';
+    : connection.setupIssue?.message || 'Kolom pesan aktif setelah koneksi OAuth ChatGPT tersedia di server Solver.me.';
   $('threadActions').hidden = !thread || temporary;
   $('olderMessages').hidden = temporary || !olderMessages;
   $('pinThread').textContent = thread?.pinned ? 'Lepas sematan' : 'Sematkan';
@@ -571,6 +573,7 @@ async function refreshCodex(session) {
 async function startCodexLogin() {
   const session = sessionVersion;
   $('connectCodex').disabled = true;
+  codexTransactionId = undefined;
   $('codexAuthorize').removeAttribute('href');
   $('codexForm').reset();
   $('codexAuthorize').hidden = true;
@@ -580,11 +583,13 @@ async function startCodexLogin() {
   status('codexStatus', 'Membuka sesi OAuth…');
   if (!$('codexDialog').open) $('codexDialog').showModal();
   try {
-    const { authorizationUrl } = await api('/codex/connect', { method: 'POST' });
+    const { authorizationUrl, transactionId, callbackMode } = await api('/codex/connect', { method: 'POST' });
     if (session !== sessionVersion || !$('codexDialog').open) return;
+    codexTransactionId = transactionId;
     $('codexAuthorize').href = authorizationUrl;
     $('codexAuthorize').hidden = false;
     $('codexManual').hidden = false;
+    $('codexManual').open = callbackMode === 'manual';
     status('codexStatus');
     $('codexAuthorize').focus();
   } catch (error) {
@@ -598,8 +603,9 @@ $('connectCodex').addEventListener('click', startCodexLogin);
 $('codexRestart').addEventListener('click', startCodexLogin);
 
 const diagnosticSteps = {
-  owner: 'Akses pemilik', supabase: 'Supabase', oauth: 'Konfigurasi OAuth', authorization: 'Izin akun ChatGPT',
-  token: 'Token akses', models: 'Katalog model', inference: 'Inference', streaming: 'Streaming',
+  owner: 'Akses pemilik', supabase: 'Supabase', oauth: 'Konfigurasi OAuth', authorization: 'Izin client',
+  callback: 'Validasi callback', exchange: 'Pertukaran token', token: 'Token akses', refresh: 'Pembaruan token',
+  models: 'Katalog model', inference: 'Inference', streaming: 'Streaming', persistence: 'Riwayat respons',
 };
 const stepLabels = { passed: 'Lolos', failed: 'Gagal', pending: 'Belum diuji' };
 let diagnosisRequest;
@@ -657,7 +663,7 @@ $('codexForm').addEventListener('submit', async event => {
   $('codexFinish').disabled = true;
   status('codexStatus', 'Memeriksa callback…');
   try {
-    await api('/codex/complete', { method: 'POST', body: { callbackUrl } });
+    await api('/codex/complete', { method: 'POST', body: { transactionId: codexTransactionId, callbackUrl } });
     if (session !== sessionVersion) return;
     $('codexDialog').close();
     await refreshCodex(session);
@@ -665,7 +671,7 @@ $('codexForm').addEventListener('submit', async event => {
   } catch (error) {
     if (session === sessionVersion) {
       status($('codexDialog').open ? 'codexStatus' : 'chatStatus', diagnosticMessage(error), true);
-      if ([409,422].includes(error.status) && $('codexDialog').open) {
+      if (([409,422].includes(error.status) || error.stage === 'exchange') && $('codexDialog').open) {
         $('codexAuthorize').hidden = true;
         $('codexManual').hidden = true;
         $('codexRestart').hidden = false;
