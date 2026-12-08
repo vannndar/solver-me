@@ -68,6 +68,7 @@ test('all private chat surfaces deny anonymous and authenticated non-owner reque
   const h = harness({ provider: { models: () => assert.fail('must not discover models'), stream: () => assert.fail('must not infer') } });
   const routes = [['/session'], ['/threads'], ['/threads/' + owner + '/messages'], ['/preferences'], ['/models'], ['/codex/status'],
     ['/attachments', 'POST'], ['/attachments/' + owner], ['/codex/connect', 'POST'], ['/codex/callback'], ['/codex/disconnect', 'POST'],
+    ['/codex/diagnostics'], ['/codex/test', 'POST'],
     ['/respond', 'POST'], ['/messages/' + owner + '/regenerate', 'POST'], ['/logout', 'POST']];
   for (const [path, method] of routes) {
     assert.equal((await h.handler(makeRequest(path, { method }))).status, 401, path);
@@ -79,6 +80,30 @@ test('all private chat surfaces deny anonymous and authenticated non-owner reque
   const denied = await wrongIdentity.login();
   assert.equal(denied.status, 403);
   assert.equal(denied.headers.get('set-cookie'), null);
+});
+
+test('diagnostics reports missing OAuth without making a provider request', async () => {
+  const h = harness({ provider: { models: () => assert.fail('must not discover models'), stream: () => assert.fail('must not infer') } });
+  await h.login();
+  const diagnostics = await h.handler(makeRequest('/codex/diagnostics', { access: token }));
+  const result = await diagnostics.json();
+  assert.equal(diagnostics.status, 200);
+  assert.equal(result.error.code, 'OAUTH_NOT_CONFIGURED');
+  assert.equal(result.steps.owner, 'passed');
+  assert.equal(result.steps.supabase, 'passed');
+  assert.equal(result.steps.oauth, 'failed');
+  assert.equal(result.steps.streaming, 'pending');
+  assert.equal(result.ready, false);
+  const crossSite = await h.handler(makeRequest('/codex/test', { access: token, method: 'POST', body: {}, source: 'https://other.example' }));
+  assert.equal(crossSite.status, 403);
+
+  const unavailable = harness({ onDatabase: () => new Response(null, { status: 503 }) });
+  await unavailable.login();
+  const status = await unavailable.handler(makeRequest('/codex/diagnostics', { access: token }));
+  const offline = await status.json();
+  assert.equal(offline.steps.supabase, 'failed');
+  assert.equal(offline.error.code, 'SUPABASE_UNAVAILABLE');
+  assert.equal(offline.error.httpStatus, 503);
 });
 
 test('password-only login limits repeated attempts before contacting Supabase Auth', async () => {
