@@ -125,7 +125,8 @@ function sizeAwareModel() {
 
 function renderThread() {
   $('threadTitle').textContent = temporary ? 'Chat sementara' : thread?.title || 'Chat AI';
-  $('connectionStatus').textContent = models.length ? 'Codex terhubung' : !connection
+  const planSuffix = connection?.account?.planType ? ' · ' + connection.account.planType : '';
+  $('connectionStatus').textContent = models.length ? 'Codex terhubung' + planSuffix : !connection
     ? 'Memeriksa koneksi…' : connection.reconnect ? 'Sesi ChatGPT berakhir'
     : connection.connected ? 'Model Codex belum tersedia' : connection.canConnect
       ? 'Codex belum terhubung' : connection.setupIssue?.code === 'OAUTH_PROFILE_RESTRICTED'
@@ -187,6 +188,14 @@ async function copyText(text) {
   catch { status('chatStatus', 'Pilih teks dan salin secara manual.', true); }
 }
 
+function formatUsage(usage) {
+  if (!usage || typeof usage !== 'object') return '';
+  const parts = [`${usage.inputTokens ?? 0} in`, `${usage.outputTokens ?? 0} out`, `${usage.totalTokens ?? 0} token`];
+  if (usage.cachedTokens > 0) parts.push(`${usage.cachedTokens} cache`);
+  if (usage.reasoningTokens > 0) parts.push(`${usage.reasoningTokens} penalaran`);
+  return parts.join(' · ');
+}
+
 function renderMessages() {
   const parentIds = new Set(messages.map(message => message.parent_id));
   const leaves = messages.filter(message => message.role === 'assistant' && !parentIds.has(message.id));
@@ -217,7 +226,9 @@ function renderMessages() {
     }
     const label = document.createElement('small');
     label.className = 'response-status';
-    label.textContent = value.status === 'completed' ? '' : statuses[value.status] || '';
+    const stateText = value.status === 'completed' ? '' : statuses[value.status] || '';
+    const usageText = value.role === 'assistant' ? formatUsage(value.usage) : '';
+    label.textContent = [stateText, usageText].filter(Boolean).join(' · ');
     label.hidden = !label.textContent;
     row.append(label);
     const actions = document.createElement('div');
@@ -495,6 +506,7 @@ async function respond({ regenerate } = {}) {
         if (threadView.scrollHeight - threadView.scrollTop - threadView.clientHeight < 250) threadView.scrollTop = threadView.scrollHeight;
       } else if (event.status) {
         finalStatus = event.status;
+        if (reply && event.usage) reply.usage = event.usage;
         if (!event.saved) status('chatStatus', 'Respons tampil, tetapi penyimpanan belum berhasil.', true);
         else if (event.reason === 'timeout') status('chatStatus', 'Waktu tunggu habis. Coba lagi.', true);
         else if (event.providerError) {
