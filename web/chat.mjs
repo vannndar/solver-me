@@ -634,8 +634,11 @@ async function loadDiagnostics(probe) {
       value.textContent = stepLabels[result.steps[key]];
       $('codexSteps').append(name, value);
     }
-    status('codexResult', result.error ? diagnosticMessage(result.error) : result.ready
-      ? 'Siap · ' + result.model : 'Terhubung. Jalankan tes untuk memeriksa model dan streaming.', Boolean(result.error));
+    status('codexResult', result.error ? diagnosticMessage(result.error)
+      : result.ready ? 'Siap · ' + result.model
+      : result.steps?.streaming === 'passed' && result.steps?.persistence === 'pending'
+        ? 'Inference & streaming lolos · ' + result.model + '. Kirim satu pesan untuk memverifikasi riwayat respons.'
+        : 'Terhubung. Jalankan tes untuk memeriksa model dan streaming.', Boolean(result.error));
     $('testCodex').disabled = !result.connected;
     if (probe && result.error?.code === 'RECONNECT_REQUIRED' && !result.connected) {
       setCodexState({ ...connection, connected: false, reconnect: true });
