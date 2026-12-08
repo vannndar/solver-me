@@ -342,8 +342,8 @@ test('owner OAuth profiles validate callbacks, persist credentials, refresh and 
       assert.deepEqual(data.input.at(-1).content, [{ type: 'input_text', text: 'Halo' }]);
       assert.deepEqual(data.reasoning, { effort: 'high', context: 'all_turns' });
       return new Response(
-        'data: {"type":"response.output_text.delta","delta":"Hai"}\n\n' +
-        'data: {"type":"response.completed","response":{"usage":{"input_tokens":3,"output_tokens":1}}}\n\n',
+        'event: response.output_text.delta\ndata: {"delta":"Hai"}\n\n' +
+        'data: {"event":"response.done","data":{"response":{"usage":{"input_tokens":3,"output_tokens":1}}}}\n\n',
         { headers: { 'content-type': 'text/event-stream' } },
       );
     };
