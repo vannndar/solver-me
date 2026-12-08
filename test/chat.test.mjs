@@ -105,11 +105,11 @@ test('diagnostics reports missing OAuth without making a provider request', asyn
   assert.equal(offline.error.code, 'SUPABASE_UNAVAILABLE');
   assert.equal(offline.error.httpStatus, 503);
 
-  const restricted = harness({ changes: { CODEX_AUTH_MODE: 'loopback' } });
-  await restricted.login();
-  const blocked = await restricted.handler(makeRequest('/codex/connect', { access: token, method: 'POST' }));
+  const unconfigured = harness({ changes: { CODEX_AUTH_MODE: 'loopback' } });
+  await unconfigured.login();
+  const blocked = await unconfigured.handler(makeRequest('/codex/connect', { access: token, method: 'POST' }));
   assert.equal(blocked.status, 503);
-  assert.equal((await blocked.json()).error.code, 'OAUTH_PROFILE_RESTRICTED');
+  assert.equal((await blocked.json()).error.code, 'OAUTH_NOT_CONFIGURED');
 });
 
 test('password-only login limits repeated attempts before contacting Supabase Auth', async () => {

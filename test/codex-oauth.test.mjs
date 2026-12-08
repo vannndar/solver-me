@@ -19,7 +19,7 @@ test('OAuth requires an issued client and an exact HTTPS callback', async () => 
   assert.throws(() => createCodexOAuth({}), { code: 'OAUTH_NOT_CONFIGURED' });
   assert.throws(() => createCodexOAuth({ ...config, OPENAI_CODEX_CLIENT_ID: 'dynamic_agent_client' }), { code: 'OAUTH_CLIENT_INVALID' });
   assert.throws(() => createCodexOAuth({ ...config, OPENAI_CODEX_REDIRECT_URI: 'http://localhost:1455/auth/callback' }), { code: 'CALLBACK_MISMATCH' });
-  assert.throws(() => createCodexOAuth({ ...config, CODEX_AUTH_MODE: 'loopback' }), { code: 'OAUTH_PROFILE_RESTRICTED' });
+  assert.throws(() => createCodexOAuth({ ...config, CODEX_AUTH_MODE: 'loopback' }), { code: 'APP_ORIGIN_INVALID' });
   assert.throws(() => createCodexOAuth({ ...config, APP_ORIGIN: 'https://other.example' }), { code: 'CALLBACK_MISMATCH' });
   const app = createChat({ env: config, fetchImpl: () => assert.fail('request escaped the check') });
   const reply = await app(new Request(config.OPENAI_CODEX_REDIRECT_URI + '?code=private-code&state=private-state'));
@@ -30,7 +30,7 @@ test('OAuth requires an issued client and an exact HTTPS callback', async () => 
   assert.equal((await app(new Request(origin + '/api/chat/codex/complete', { method: 'POST' }))).status, 401);
 });
 
-test('owner callback enforces PKCE, state and plan permission, then streams with protected credentials', async () => {
+test('owner OAuth profiles validate callbacks, persist credentials, refresh and stream', async t => {
   const { privateKey, publicKey } = await generateKeyPair('RS256');
   const key = { ...(await exportJWK(publicKey)), kid: 'test-key', alg: 'RS256' };
   const account = 'https://auth.openai.com';
@@ -174,14 +174,14 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
   assert.equal(refreshCount, 1);
 
   const sessionToken = 'test.jwt.owner';
-  const makeApp = profile => createChat({ env: {
+  const makeApp = (profile, provider = upstream) => createChat({ env: {
     ...profile, SUPABASE_URL: 'https://solver-test.supabase.co', SUPABASE_SECRET_KEY: 'sb_secret_fixture',
     SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture', OWNER_USER_ID: owner, OWNER_AUTH_EMAIL: 'owner@example.test',
     OWNER_AUTH_PASSWORD: 'internal-password-fixture-with-32-plus-characters', OWNER_LOGIN_PASSWORD: 'owner-password-fixture',
   }, fetchImpl: async (url, options) => {
-    if (!String(url).startsWith('https://solver-test.supabase.co/')) return upstream(url, options);
+    if (!String(url).startsWith('https://solver-test.supabase.co/')) return provider(url, options);
     if (url.pathname === '/auth/v1/user') {
-      assert.equal(options.headers.get('authorization'), 'Bearer ' + sessionToken);
+      assert(['Bearer ' + sessionToken, 'Bearer test.jwt.other'].includes(options.headers.get('authorization')));
       return Response.json({ id: owner });
     }
     if (url.pathname === '/rest/v1/rpc/chat_session_action') return Response.json(true);
@@ -282,6 +282,115 @@ test('owner callback enforces PKCE, state and plan permission, then streams with
   assert.equal((await call('complete', origin, input)).status, 200);
   assert.equal((await call('complete', origin, input)).status, 409);
   assert(await createCodexOAuth(manualConfig, upstream).forOwner({ owner, sessionDigest: 'fresh-instance', rpc }).connected());
+
+  await t.test('Vercel loopback uses the Codex grant, model catalog and Responses dialect', async () => {
+    assert.equal((await call('disconnect')).status, 200);
+    const clientId = 'app_EMoamEEZ73f0CkXaXp7hrann';
+    const redirectUri = 'http://localhost:1455/auth/callback';
+    const backend = 'https://chatgpt.com/backend-api/codex';
+    const accountId = 'fixture-account';
+    const model = 'gpt-6.2-sol';
+    const loopback = {
+      OPENAI_CODEX_STORAGE_KEY: config.OPENAI_CODEX_STORAGE_KEY,
+      OPENAI_CODEX_REDIRECT_URI: config.OPENAI_CODEX_REDIRECT_URI,
+      VERCEL_ENV: 'production', VERCEL_PROJECT_PRODUCTION_URL: new URL(origin).host,
+    };
+    let codeChallenge, exchanges = 0, rotations = 0;
+    const provider = async (url, options) => {
+      const endpoint = String(url);
+      if (endpoint === account + '/.well-known/jwks.json') return Response.json({ keys: [key] });
+      if (endpoint === account + '/oauth/token') {
+        assert(!options.headers.authorization);
+        if (options.headers['content-type'] === 'application/json') {
+          rotations++;
+          assert.deepEqual(JSON.parse(options.body), {
+            client_id: clientId, grant_type: 'refresh_token', refresh_token: refresh,
+          });
+          return Response.json({ access_token: access + '-renewed', refresh_token: refresh + '-renewed', expires_in: 3600 });
+        }
+        exchanges++;
+        assert.equal(options.body.get('resource'), null);
+        assert.equal(options.body.get('client_id'), clientId);
+        assert.equal(options.body.get('grant_type'), 'authorization_code');
+        assert.equal(options.body.get('redirect_uri'), redirectUri);
+        assert.equal(options.body.get('code'), 'fixture-loopback-code');
+        assert.equal(createHash('sha256').update(options.body.get('code_verifier')).digest('base64url'), codeChallenge);
+        const idToken = await new SignJWT({ 'https://api.openai.com/auth': {
+          chatgpt_account_id: accountId, chatgpt_plan_type: 'plus',
+        }, email: 'owner@example.test' }).setProtectedHeader({ alg: 'RS256', kid: key.kid })
+          .setIssuer(account).setAudience(clientId).setSubject('owner-fixture').setExpirationTime('5m').sign(privateKey);
+        return Response.json({ access_token: access, refresh_token: refresh, expires_in: 864_000, id_token: idToken });
+      }
+      assert(options.signal instanceof AbortSignal);
+      assert.equal(options.headers['ChatGPT-Account-ID'], accountId);
+      assert.equal(options.headers.originator, 'codex_cli_rs');
+      if (endpoint === backend + '/models?client_version=0.167.1') {
+        if (options.headers.authorization === 'Bearer ' + access) return Response.json({ error: { code: 'token_expired' } }, { status: 401 });
+        assert.equal(options.headers.authorization, 'Bearer ' + access + '-renewed');
+        return Response.json({ models: [{ slug: model, visibility: 'list', supported_reasoning_levels: [{ effort: 'high' }] },
+          { slug: 'hidden', visibility: 'hide' }] });
+      }
+      assert.equal(endpoint, backend + '/responses');
+      assert.equal(options.headers.authorization, 'Bearer ' + access + '-renewed');
+      assert.equal(options.headers['x-openai-internal-codex-responses-lite'], 'true');
+      const data = JSON.parse(options.body);
+      assert.equal(data.model, model);
+      assert.equal(data.instructions, '');
+      assert.equal(data.store, false);
+      assert.equal(data.stream, true);
+      assert.deepEqual(data.input[0], { type: 'additional_tools', role: 'developer', tools: [] });
+      assert.deepEqual(data.input.at(-1).content, [{ type: 'input_text', text: 'Halo' }]);
+      assert.deepEqual(data.reasoning, { effort: 'high', context: 'all_turns' });
+      return new Response(new TextEncoder().encode(
+        'event: response.output_text.delta\ndata: {"delta":"Hai"}\n\n' +
+        'data: {"event":"response.done","data":{"response":{"usage":{"input_tokens":3,"output_tokens":1}}}}\n\n',
+      ));
+    };
+    const handler = makeApp(loopback, provider);
+    const request = (path, method = 'GET', body = undefined, cookie = sessionToken) => new Request(origin + '/api/chat/' + path, {
+      method, headers: { origin, cookie: '__Host-solver-session=' + cookie },
+      body: body && JSON.stringify(body),
+    });
+    const started = await handler(request('codex/connect', 'POST'));
+    assert.equal(started.status, 200);
+    const login = await started.json();
+    assert.equal(login.callbackMode, 'manual');
+    assert.equal(login.redirectUri, redirectUri);
+    const authorize = new URL(login.authorizationUrl);
+    assert.equal(authorize.origin + authorize.pathname, account + '/oauth/authorize');
+    assert.equal(authorize.searchParams.get('client_id'), clientId);
+    assert.equal(authorize.searchParams.get('scope'), 'openid profile email offline_access');
+    assert.equal(authorize.searchParams.get('codex_cli_simplified_flow'), 'true');
+    assert.equal(authorize.searchParams.get('resource'), null);
+    codeChallenge = authorize.searchParams.get('code_challenge');
+    const data = { transactionId: login.transactionId,
+      callbackUrl: redirectUri + '?code=fixture-loopback-code&state=' + authorize.searchParams.get('state') };
+    const complete = details => handler(request('codex/complete', 'POST', details));
+    assert.equal((await complete({ ...data, transactionId: 'wrong' })).status, 400);
+    assert.equal((await complete({ ...data, callbackUrl: data.callbackUrl.replace(':1455', ':1456') })).status, 400);
+    assert.equal((await handler(request('codex/complete', 'POST', data, 'test.jwt.other'))).status, 409);
+    assert.equal(exchanges, 0);
+    assert.equal((await complete(data)).status, 200);
+    assert.equal((await complete(data)).status, 409);
+    assert.equal(exchanges, 1);
+    assert(!saved.value.includes(access) && !saved.value.includes(refresh));
+
+    const reloaded = makeApp(loopback, provider);
+    const status = await (await reloaded(request('codex/status'))).json();
+    assert.equal(status.account.label, 'ow***@example.test');
+    assert.equal(status.account.planType, 'plus');
+    const catalog = await (await reloaded(request('models'))).json();
+    assert.deepEqual(catalog.models.map(entry => [entry.id, entry.reasoning]), [[model, ['high']]]);
+    assert.equal(rotations, 1);
+    const session = createCodexOAuth(loopback, provider).forOwner({ owner, sessionDigest: 'new-process', rpc });
+    const events = await Array.fromAsync(session.stream({
+      model, messages: [{ role: 'user', content: 'Halo' }], reasoning: 'high', signal,
+    }));
+    assert.deepEqual(events, [
+      { type: 'text.delta', delta: 'Hai' },
+      { type: 'response.completed', usage: { inputTokens: 3, outputTokens: 1, totalTokens: 4 } },
+    ]);
+  });
 });
 
 test('model discovery supports standard OpenAI data[] catalog, reactive 401 refresh, and partial stream normalization', async () => {

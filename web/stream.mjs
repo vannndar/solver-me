@@ -1,10 +1,15 @@
-function eventData(event) {
-  const lines = event.split('\n').filter((line) => line.startsWith('data:'));
-  return lines.length ? lines.map((line) => line.slice(5).replace(/^ /, '')).join('\n') : null;
+function parseEvent(frame) {
+  let type = '';
+  const data = [];
+  for (const line of frame.split('\n')) {
+    if (line.startsWith('event:')) type = line.slice(6).replace(/^ /, '');
+    if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+  }
+  return data.length ? { type, data: data.join('\n') } : null;
 }
 
 /** Decode SSE across arbitrary network/UTF-8 boundaries, including a final unterminated event. */
-export async function* readSseData(body) {
+export async function* readSseEvents(body) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -15,14 +20,14 @@ export async function* readSseData(body) {
       buffer = (buffer + decoder.decode(value, { stream: !done })).replace(/\r\n/g, '\n');
       let boundary;
       while ((boundary = buffer.indexOf('\n\n')) >= 0) {
-        const data = eventData(buffer.slice(0, boundary));
+        const event = parseEvent(buffer.slice(0, boundary));
         buffer = buffer.slice(boundary + 2);
-        if (data !== null) yield data;
+        if (event) yield event;
       }
       if (done) {
         finished = true;
-        const data = eventData(buffer);
-        if (data !== null) yield data;
+        const event = parseEvent(buffer);
+        if (event) yield event;
         break;
       }
     }
@@ -30,4 +35,8 @@ export async function* readSseData(body) {
     if (!finished) await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
+}
+
+export async function* readSseData(body) {
+  for await (const { data } of readSseEvents(body)) yield data;
 }

@@ -129,8 +129,7 @@ function renderThread() {
   $('connectionStatus').textContent = models.length ? 'Codex terhubung' + planSuffix : !connection
     ? 'Memeriksa koneksi…' : connection.reconnect ? 'Sesi ChatGPT berakhir'
     : connection.connected ? 'Model Codex belum tersedia' : connection.canConnect
-      ? 'Codex belum terhubung' : connection.setupIssue?.code === 'OAUTH_PROFILE_RESTRICTED'
-        ? 'Profil loopback belum tersedia' : 'Koneksi ChatGPT belum dikonfigurasi';
+      ? 'Codex belum terhubung' : 'Koneksi ChatGPT belum dikonfigurasi';
   $('connectionStatus').dataset.connected = String(Boolean(models.length));
   $('connectCodex').hidden = !connection?.canConnect || connection.connected;
   $('connectCodex').textContent = connection?.reconnect ? 'Hubungkan kembali' : 'Hubungkan Codex';
@@ -513,7 +512,7 @@ async function respond({ regenerate } = {}) {
           if (event.providerError.code === 'codex_reconnect_required') {
             setCodexState({ ...connection, connected: false, reconnect: true });
           }
-          status('chatStatus', event.providerError.message, true);
+          status('chatStatus', diagnosticMessage(event.providerError), true);
         } else status('chatStatus', statuses[finalStatus] || 'Respons selesai.');
       }
     }
@@ -572,7 +571,7 @@ async function refreshCodex(session) {
   if (state.connected) {
     try { available = (await api('/models')).models; }
     catch (error) {
-      modelError = error.message;
+      modelError = diagnosticMessage(error);
       if (error.code === 'codex_reconnect_required') state = { ...state, connected: false, reconnect: true };
     }
     if (!available.length && state.canConnect && state.connected) state = await api('/codex/status');
@@ -595,14 +594,16 @@ async function startCodexLogin() {
   status('codexStatus', 'Membuka sesi OAuth…');
   if (!$('codexDialog').open) $('codexDialog').showModal();
   try {
-    const { authorizationUrl, transactionId, callbackMode } = await api('/codex/connect', { method: 'POST' });
+    const { authorizationUrl, transactionId, callbackMode, redirectUri } = await api('/codex/connect', { method: 'POST' });
     if (session !== sessionVersion || !$('codexDialog').open) return;
     codexTransactionId = transactionId;
     $('codexAuthorize').href = authorizationUrl;
     $('codexAuthorize').hidden = false;
     $('codexManual').hidden = false;
     $('codexManual').open = callbackMode === 'manual';
-    status('codexStatus');
+    status('codexStatus', redirectUri
+      ? 'Setelah login, browser membuka localhost. Salin alamat lengkap dari bilah alamat, lalu tempel di sini. Alamat tetap bisa disalin jika halaman tidak terbuka.'
+      : '');
     $('codexAuthorize').focus();
   } catch (error) {
     if (session === sessionVersion && $('codexDialog').open) {
