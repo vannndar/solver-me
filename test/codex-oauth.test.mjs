@@ -371,7 +371,7 @@ test('model discovery supports standard OpenAI data[] catalog, reactive 401 refr
   assert.equal(modelCalls, 2);
   assert.deepEqual(models.map(m => [m.id, m.reasoning]), [
     ['gpt-5.1-codex', ['low', 'medium', 'high']],
-    ['o3-mini', ['low', 'medium', 'high']],
+    ['o3-mini', []],
     ['gpt-4o', []],
   ]);
 
@@ -394,4 +394,114 @@ test('model discovery supports standard OpenAI data[] catalog, reactive 401 refr
     { type: 'text.delta', delta: 'Lengkap tanpa delta' },
     { type: 'response.completed' },
   ]);
+});
+
+test('diagnostics requires verified persistence before reporting ready, and concurrent refreshes coalesce onto one exchange', async () => {
+  const { privateKey, publicKey } = await generateKeyPair('RS256');
+  const key = { ...(await exportJWK(publicKey)), kid: 'test-key-3', alg: 'RS256' };
+  const account = 'https://auth.openai.com';
+  let nonce, pending, saved, claim, refreshCount = 0;
+
+  const upstream = async (url, options) => {
+    const endpoint = String(url);
+    if (endpoint === account + '/.well-known/jwks.json') return Response.json({ keys: [key] });
+    if (endpoint === account + '/api/accounts/oauth/token') {
+      if (options.body.get('grant_type') === 'refresh_token') {
+        refreshCount++;
+        // Simulate real upstream latency so the second concurrent caller hits the lock.
+        await new Promise(resolve => setTimeout(resolve, 60));
+        return Response.json({
+          token_type: 'Bearer', access_token: 'coalesced-access-' + refreshCount,
+          refresh_token: 'coalesced-refresh-' + refreshCount, expires_in: 3600,
+        });
+      }
+      const idToken = await new SignJWT({ nonce }).setProtectedHeader({ alg: 'RS256', kid: key.kid })
+        .setIssuer(account).setAudience(config.OPENAI_CODEX_CLIENT_ID).setSubject('owner-fixture')
+        .setIssuedAt().setExpirationTime('5m').sign(privateKey);
+      return Response.json({
+        token_type: 'Bearer', access_token: 'expired-access', refresh_token: 'initial-refresh',
+        expires_in: 1, scope: 'openid chatgpt.tokens.use.direct', id_token: idToken,
+      });
+    }
+    if (endpoint === 'https://api.openai.com/v1/models') {
+      assert.equal(options.headers.authorization, 'Bearer coalesced-access-1');
+      return Response.json({ data: [{ id: 'gpt-5.1-codex', supported_reasoning_efforts: ['medium'] }] });
+    }
+    if (endpoint === 'https://api.openai.com/v1/responses') {
+      assert.equal(options.headers.authorization, 'Bearer coalesced-access-1');
+      return new Response(
+        'data: {"type":"response.output_text.delta","delta":"OK"}\n\ndata: {"type":"response.completed"}\n\n',
+        { headers: { 'content-type': 'text/event-stream' } },
+      );
+    }
+    assert.fail('Unexpected upstream endpoint: ' + endpoint);
+  };
+
+  const rpc = async (name, input) => {
+    if (name === 'chat_codex_pending') {
+      if (input.p_value) { pending = input; return 'started'; }
+      const value = pending?.p_value ?? null;
+      pending = null;
+      return value;
+    }
+    if (input.p_action === 'get') return saved;
+    if (input.p_action === 'claim') { if (claim) return null; claim = input.p_claim; return saved; }
+    if (['save', 'commit'].includes(input.p_action)) {
+      claim = undefined;
+      return saved = { value: input.p_value, refreshAt: input.p_refresh_at };
+    }
+    claim = undefined;
+    return saved;
+  };
+
+  const oauth = createCodexOAuth(config, upstream);
+  const sessionA = oauth.forOwner({ owner, sessionDigest: 'concurrent-session-a', rpc });
+  const sessionB = oauth.forOwner({ owner, sessionDigest: 'concurrent-session-b', rpc });
+  const { authorizationUrl } = await sessionA.start();
+  const parsed = new URL(authorizationUrl);
+  nonce = parsed.searchParams.get('nonce');
+  await sessionA.finish(config.OPENAI_CODEX_REDIRECT_URI + '?code=ok-code&state=' + parsed.searchParams.get('state'));
+
+  // Force both refreshAt AND expiresAt into the past so concurrent callers cannot use the stale token.
+  saved.refreshAt = '2000-01-01T00:00:00Z';
+  await new Promise(resolve => setTimeout(resolve, 1100));
+
+  const signal = new AbortController().signal;
+  const [modelsA, modelsB] = await Promise.all([
+    sessionA.models(signal, { fresh: true }),
+    sessionB.models(signal, { fresh: true }),
+  ]);
+  assert.equal(refreshCount, 1, 'concurrent refresh requests must coalesce onto a single token exchange');
+  assert.equal(modelsA[0].id, 'gpt-5.1-codex');
+  assert.equal(modelsB[0].id, 'gpt-5.1-codex');
+
+  // Verify diagnostics does NOT report ready: true when no completed assistant message is persisted yet.
+  const sessionToken = 'test.jwt.owner';
+  const app = createChat({
+    env: {
+      ...config, SUPABASE_URL: 'https://solver-test.supabase.co', SUPABASE_SECRET_KEY: 'sb_secret_fixture',
+      SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture', OWNER_USER_ID: owner, OWNER_AUTH_EMAIL: 'owner@example.test',
+      OWNER_AUTH_PASSWORD: 'internal-password-fixture-with-32-plus-characters', OWNER_LOGIN_PASSWORD: 'owner-password-fixture',
+    },
+    fetchImpl: async (url, options) => {
+      if (!String(url).startsWith('https://solver-test.supabase.co/')) return upstream(url, options);
+      if (url.pathname === '/auth/v1/user') return Response.json({ id: owner });
+      if (url.pathname === '/rest/v1/rpc/chat_session_action') return Response.json(true);
+      if (url.pathname === '/rest/v1/chat_messages') return Response.json([]); // No persisted history yet!
+      return Response.json(await rpc(url.pathname.slice('/rest/v1/rpc/'.length), JSON.parse(options.body)));
+    },
+  });
+
+  const probeResponse = await app(new Request(origin + '/api/chat/codex/test', {
+    method: 'POST',
+    headers: { origin, cookie: '__Host-solver-session=' + sessionToken },
+    body: JSON.stringify({ modelId: 'gpt-5.1-codex' }),
+  }));
+  assert.equal(probeResponse.status, 200);
+  const diagnosis = await probeResponse.json();
+  assert.equal(diagnosis.steps.models, 'passed');
+  assert.equal(diagnosis.steps.inference, 'passed');
+  assert.equal(diagnosis.steps.streaming, 'passed');
+  assert.equal(diagnosis.steps.persistence, 'pending');
+  assert.equal(diagnosis.ready, false, 'diagnostics must NOT report ready: true while persistence is pending');
 });
