@@ -63,6 +63,13 @@ Buat secret pairing dengan perintah berikut dan simpan hasilnya di secret manage
 - Deployment dengan client HTTPS terdaftar tetap dapat memakai `CODEX_AUTH_MODE=hosted` untuk callback otomatis atau `manual` untuk menempel callback HTTPS. [Arsitektur Codex](docs/CODEX-AUTH-ARCHITECTURE.md).
 
 **Diagnostik Codex** menampilkan konfigurasi, izin client, callback, pertukaran dan pembaruan token, katalog model, inference, streaming, dan riwayat respons. **Tes inference** meminta jawaban streaming singkat dari provider. Tes tidak menulis riwayat. Baris riwayat menunjukkan apakah respons yang sudah tersimpan dapat dibaca dari Supabase. Status **Siap** memerlukan model aktif dan balasan streaming lengkap.
+
+### Workspace Chat AI
+
+- Terapkan migrasi `202612090002_chat_workspace.sql` untuk pencarian isi pesan, draf, proyek, folder, pustaka file, artefak, prompt, favorit, memori, dan statistik permintaan. Pustaka memakai bucket privat `chat-attachments`. Unggahan per file maksimal 2,5 MB, dengan ekstraksi teks dari PDF hingga 100 halaman, DOCX, dan file teks. PDF hasil pindai memerlukan teks yang sudah diekstrak.
+- **Pengaturan** menampilkan koneksi, kuota jika provider mengirimnya, serta statistik chat tersimpan selama tujuh hari. Mode sementara dan perbandingan tidak menulis isi chat atau statistik.
+- **Alat** menyediakan pencarian web, riset dengan sumber, dan pembacaan file GitHub. Gunakan referensi `pemilik/repo:jalur/file@ref`. Repositori privat dapat dibaca dengan `CHAT_GITHUB_TOKEN` bertipe fine-grained dan izin **Contents: read**. Simpan token hanya di Vercel.
+- Pembuatan gambar bergantung pada dukungan akun Codex. Dikte dan pembacaan teks memakai kemampuan browser.
 - npm run check:supabase-sql menjalankan role, constraint, expiry, penyimpanan dan transaksi terhadap database uji. Mode default memakai Docker. Untuk cluster PostgreSQL loopback terisolasi, sediakan role anon, authenticated dan service_role, buat database kosong dengan nama solver_test_*, lalu set SOLVER_TEST_PG_PORT dan SOLVER_TEST_PG_DATABASE. Jangan arahkan script ke database operasional.
 - npm run check:chat dan npm run check:paste menjalankan regresi HTTP tanpa provider eksternal. npm run check:paste-ui menguji pergantian ruang dan publish tertunda. scripts/verify-solver.mjs menerima path checkout baseline untuk evaluasi 1.000 papan seeded.
 

@@ -130,6 +130,8 @@ try {
   query(readFileSync(new URL('../test/fixtures/chat-codex-oauth.sql', import.meta.url), 'utf8'));
   query(readFileSync(new URL('../supabase/migrations/202612090001_paste_file_limit.sql', import.meta.url), 'utf8'));
   query(readFileSync(new URL('../test/fixtures/paste-file-limit.sql', import.meta.url), 'utf8'));
+  query(readFileSync(new URL('../supabase/migrations/202612090002_chat_workspace.sql', import.meta.url), 'utf8'));
+  query(readFileSync(new URL('../test/fixtures/chat-workspace.sql', import.meta.url), 'utf8'));
   console.log(JSON.stringify({ postgres: query("show server_version"), schema: 'passed', rlsAndGrants: 'passed', expiry: 'passed', files: 'pending, finalize, room isolation, size limit, deletion queue and abandoned cleanup passed',
     redesign: 'one-time pairing, expiry, revocation, idempotency, storage privacy, owner RLS, session revocation, message idempotency and history cascade passed',
     rateLimitAfterDelete: 'passed', concurrentRoomLimit: 'passed', totalLimit: 'passed',

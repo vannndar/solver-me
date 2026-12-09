@@ -23,10 +23,12 @@
   },
   "dependencies": {
     "dompurify": "3.5.1",
+    "fflate": "^0.8.4",
     "highlight.js": "11.12.0",
     "jose": "6.3.0",
     "katex": "0.19.1",
     "marked": "18.4.0",
-    "qrcode-generator": "2.0.4"
+    "qrcode-generator": "2.0.4",
+    "unpdf": "^3.0.0"
   }
 }
