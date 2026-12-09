@@ -57,12 +57,14 @@ test('leaving the SSE reader cancels the network stream', async () => {
   assert.equal(cancelled, true);
 });
 
-test('a fresh device opens the newest active chat and shows each model’s default reasoning', async () => {
+test('a fresh device restores the newest chat, uses model defaults, and can start a new chat', async () => {
   const [html, source] = await Promise.all(['chat.html', 'chat.mjs'].map(file =>
     readFile(new URL('../web/' + file, import.meta.url), 'utf8')));
   const { window } = new JSDOM(html, { url: 'https://solver.example/chat', runScripts: 'outside-only' });
   const get = id => window.document.getElementById(id);
   const recent = { id: 'recent', title: 'Terbaru', active_leaf_id: 'answer', updated_at: '2026-12-08T19:00:00Z' };
+  const created = { id: 'created', title: 'Chat baru' };
+  const posts = [];
   const routes = {
     '/session': { owner: true },
     '/preferences': { preferences: {} },
@@ -77,10 +79,25 @@ test('a fresh device opens the newest active chat and shows each model’s defau
       recent,
     ] },
     '/threads/recent/messages': { thread: recent, messages: [] },
+    '/workspace': { items: [] },
   };
   window.matchMedia = () => ({ matches: false, addEventListener() {} });
-  window.fetch = async path => {
+  window.readSseData = readSseData;
+  window.fetch = async (path, options) => {
     const route = path.split('?')[0].slice('/api/chat'.length);
+    if (options?.method === 'POST' && route === '/threads') {
+      posts.push({ route, body: options.body, contentType: options.headers?.['content-type'] });
+      return Response.json({ thread: created }, { status: 201 });
+    }
+    if (route === '/respond') {
+      const body = JSON.parse(options.body);
+      posts.push({ route, threadId: body.threadId, content: body.content });
+      const user = { id: 'user', role: 'user', content: body.content };
+      const answer = { id: 'answer', parent_id: user.id };
+      const events = [{ type: 'response.started', user, answer }, { type: 'text.delta', delta: 'Halo!' },
+        { type: 'response.completed', status: 'completed', saved: true }];
+      return new Response(events.map(event => 'data: ' + JSON.stringify({ ...event, requestId: body.requestId }) + '\n\n').join(''));
+    }
     assert(routes[route], 'Unexpected Chat AI route ' + route);
     return Response.json(routes[route]);
   };
@@ -93,5 +110,15 @@ test('a fresh device opens the newest active chat and shows each model’s defau
     get('chatModel').value = 'astra';
     get('chatModel').dispatchEvent(new window.Event('change'));
     assert.equal(get('chatReasoning').selectedOptions[0].textContent, 'Bawaan (low)');
+    get('newThread').click();
+    get('chatPrompt').value = 'test';
+    get('chatForm').requestSubmit();
+    for (let i = 0; i < 10 && get('chatPrompt').readOnly; i++) await new Promise(setImmediate);
+    assert.deepEqual(posts, [
+      { route: '/threads', body: '{}', contentType: 'application/json' },
+      { route: '/respond', threadId: created.id, content: 'test' },
+    ]);
+    assert.equal(get('threadTitle').textContent, 'test');
+    assert.match(get('messages').textContent, /Halo!/);
   } finally { window.close(); }
 });
