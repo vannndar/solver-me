@@ -11,25 +11,37 @@ const metadata = { fileName: 'Tangkapan.png', fileSize: 8, text: '', ttlSeconds:
 
 test('file reservation validates metadata and returns a same-origin scoped upload URL', async () => {
   let upstream = 0, hostile = false;
+  let reservedInput;
   const gateway = createPasteGateway({ env, fetchImpl: member(async (url, init) => {
     upstream++;
     if (url.pathname.endsWith('/paste_write_once')) {
-      assert.equal(JSON.parse(init.body).p_room_hash, hash);
+      reservedInput = JSON.parse(init.body);
+      assert.equal(reservedInput.p_room_hash, hash);
       return Response.json({ id: note, storage_path: path });
     }
     assert.match(url.pathname, /object\/upload\/sign\/paste-files/);
     return Response.json({ url: hostile ? 'https://other.example/upload' : '/object/upload/sign/paste-files/' + path + '?token=opaque' });
   }) });
   for (const [body, status] of [[{ ...metadata, fileName: '../x.png' }, 400],
-    [{ ...metadata, fileName: 'test.html' }, 400], [{ ...metadata, fileSize: 5_000_001 }, 413], [null, 400]]) {
+    [{ ...metadata, fileSize: 10_000_001 }, 413], [null, 400]]) {
     assert.equal((await gateway(request('POST', '/files', body))).status, status);
   }
   assert.equal(upstream, 0);
   const upload = await gateway(request('POST', '/files', metadata));
   assert.equal(upload.status, 201);
   const value = await upload.json();
+  assert.equal(value.contentType, 'image/png');
   assert.equal(new URL(value.uploadUrl).origin, env.SUPABASE_URL);
   assert.doesNotMatch(JSON.stringify(value), /sb_secret/);
+  for (const name of ['backup.ZIP', 'archive.rar', 'setup.exe', 'app.apk', 'data.json', 'schema.sql', 'video.mp4',
+    'data.unknown', 'README', 'pdf', 'file.constructor', 'test.html', ' cafe\u0301.html ']) {
+    const response = await gateway(request('POST', '/files', { ...metadata, fileName: name, fileSize: 10_000_000 }));
+    assert.equal(response.status, 201, name);
+    assert.equal(reservedInput.p_file_name, name);
+    assert.equal(reservedInput.p_file_size, 10_000_000);
+    assert.equal(reservedInput.p_file_type, 'application/octet-stream');
+    assert.equal((await response.json()).contentType, 'application/octet-stream');
+  }
   hostile = true;
   assert.equal((await gateway(request('POST', '/files', metadata))).status, 502);
 });

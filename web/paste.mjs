@@ -1,6 +1,6 @@
 
 const $ = id => document.getElementById(id);
-const MAX_TEXT = 1_000_000, MAX_FILE = 5_000_000, MAX_ATTACHMENTS = 5;
+const MAX_TEXT = 1_000_000, MAX_FILE = 10_000_000, MAX_ATTACHMENTS = 5;
 const storageKey = 'solver-paste-room';
 let room, notes = [], cursor, etag, selectedFiles = [], mutationId;
 let scope = new AbortController(), polling, timer, sending, joining, pollFailures = 0;
@@ -436,8 +436,7 @@ function addFiles(files) {
   let rejected = false;
   for (const file of files) {
     if (next.some(item => item.name === file.name && item.size === file.size && item.lastModified === file.lastModified)) continue;
-    if (next.length === MAX_ATTACHMENTS || file.size < 1 || file.size > MAX_FILE ||
-      !/\.(docx?|xlsx?|pptx?|pdf|txt|csv|png|jpe?g|webp|gif)$/i.test(file.name)) {
+    if (next.length === MAX_ATTACHMENTS || file.size < 1 || file.size > MAX_FILE) {
       rejected = true;
       continue;
     }
@@ -445,7 +444,7 @@ function addFiles(files) {
   }
   if (next.length !== selectedFiles.length) setFiles(next);
   else $('pasteFile').value = '';
-  if (rejected) notice('Attach up to five supported files, each 5 MB or smaller.', true);
+  if (rejected) notice('Attach up to five files, each between 1 byte and 10 MB.', true);
 }
 function syncComposer() {
   const text = $('pasteInput').value;
