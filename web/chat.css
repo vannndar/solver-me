@@ -83,7 +83,7 @@ body.chat-page {
 #temporary { border: 1px solid var(--border); }
 #temporary[aria-pressed=true] { background: var(--raised); color: var(--text); border-color: var(--control-border); }
 .icon-button { display: grid; place-items: center; width: 44px; min-width: 44px; height: 44px; padding: 0; }
-.icon-button svg, #newThread svg, .workspace-nav svg, .chat-symbol { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.icon-button svg, .composer-web svg, #newThread svg, .workspace-nav svg, .chat-symbol { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
 .chat-thread { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px max(16px, calc((100% - var(--chat-width))/2)) 20px; }
 #chatContent[data-empty=true] .chat-thread { display: grid; align-items: end; padding-bottom: 20px; }
@@ -151,12 +151,8 @@ body.chat-page {
 .composer-actions { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; padding: 0 3px 1px; }
 .picker-field { min-width: 0; }
 .composer-spacer { flex: 1 1 auto; }
-.composer-tools { position: relative; }
-.composer-tools summary { list-style: none; color: var(--muted); padding: 10px 9px; min-height: 44px; display: flex; align-items: center; }
-.composer-tools summary:hover { color: var(--text); }
-.composer-tools div { position: absolute; z-index: 2; bottom: 100%; left: 0; min-width: 175px; display: grid; padding: 5px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
-.composer-tools button { text-align: start; border-color: transparent; }
-.composer-tools button[aria-pressed=true] { background: var(--raised); }
+.composer-web { display: flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; gap: 6px; padding-inline: 9px; }
+.composer-web[aria-pressed=true] { background: var(--raised); border-color: var(--control-border); color: var(--text); }
 .picker-button { max-width: 28vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .picker-button::after { content: '⌄'; padding-inline-start: 7px; }
 #sendMessage, #stopMessage { border-radius: 50%; }
@@ -182,6 +178,7 @@ body.chat-page {
 .provider-account { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 10px; padding: 15px; margin: 0 0 18px; border: 1px solid var(--border); border-radius: 11px; }
 .provider-account dd { margin: 0; text-align: end; overflow-wrap: anywhere; }
 .settings-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
+.settings-extras { margin-top: 20px; }
 .quota-windows { display: grid; gap: 13px; }
 .quota-windows meter { display: block; width: 100%; margin-block: 4px; }
 #disconnectCodex { margin-top: 13px; color: var(--error); }
@@ -217,7 +214,7 @@ body.chat-page {
   .composer-actions { gap: 1px; flex-wrap: nowrap; }
   .composer-actions .picker-field { flex: 1 1 70px; }
   .composer-spacer { flex: 0 1 4px; }
-  .composer-tools summary { padding-inline: 5px; }
+  .composer-web span { display: none; }
   .picker-button { width: 100%; max-width: 100%; padding-inline: 1px; font-size: 12px; }
   .picker-button::after { content: none; }
   .settings-layout { grid-template-columns: minmax(0,1fr); gap: 14px; }

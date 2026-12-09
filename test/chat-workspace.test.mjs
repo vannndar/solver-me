@@ -7,7 +7,7 @@ import { CodexOAuthError } from '../lib/codex/errors.mjs';
 import { buildCodexPayload } from '../lib/codex/request.mjs';
 import { readSseData } from '../web/stream.mjs';
 import { systemContext } from '../lib/chat-system-context.mjs';
-import { selectTools } from '../lib/chat-tool-selector.mjs';
+import { documents, parseCommand } from '../web/chat-commands.mjs';
 import { normalizeResponsesStream } from '../lib/codex/stream.mjs';
 import { parseSkill } from '../lib/chat-skills.mjs';
 import { createDocument } from '../lib/chat-documents.mjs';
@@ -17,19 +17,6 @@ test('server time follows the preferred local date across midnight', () => {
   assert.match(systemContext({ now, deviceTimeZone: 'Asia/Jakarta' }), /2026-12-09 \(Asia\/Jakarta\)/);
   assert.match(systemContext({ now, preferences: { time_zone: 'UTC' }, deviceTimeZone: 'Asia/Jakarta' }), /2026-12-08 \(UTC\)/);
   assert.match(systemContext({ now, deviceTimeZone: 'Fake/Zone' }), /2026-12-08 \(UTC\)/);
-});
-
-test('automatic tools handle a fresh follow-up, respect web preferences, and use the read-only GitHub path', () => {
-  const single = content => [{ role: 'user', content }];
-  const history = [...single('Data karhutla hari ini'), { role: 'assistant', content: 'Di wilayah mana?' }, ...single('Indonesia')];
-  assert.equal(selectTools({ messages: history }).webSearch, 'required');
-  assert.equal(selectTools({ messages: single('Apa itu karhutla?') }).webSearch, 'auto');
-  assert.equal(selectTools({ messages: single('Tanggal berapa hari ini?') }).webSearch, undefined);
-  assert.equal(selectTools({ messages: history, mode: 'disabled' }).webSearch, undefined);
-  assert.equal(selectTools({ messages: single('Apa itu karhutla?'), mode: 'always' }).webSearch, 'required');
-  assert.deepEqual(selectTools({ messages: single('Review https://github.com/owner/repo/blob/main/src/file.js') }),
-    { webSearch: undefined, github: 'owner/repo:src/file.js@main' });
-  assert.equal(buildCodexPayload({ model: 'fixture', messages: single('Halo'), webSearch: 'auto' }, false).tool_choice, 'auto');
 });
 
 test('the final provider event reconciles text and distinguishes completion from incomplete output', async () => {
@@ -96,7 +83,8 @@ test('Skill Manager accepts portable frontmatter and rejects reserved or unsafe 
     instructions: 'Gunakan sumber resmi.' });
   assert.throws(() => parseSkill(skill.replace('ringkas-laporan', 'web')), { code: 'SKILL_INVALID' });
   assert.throws(() => parseSkill(skill.replace('ringkas-laporan', '../skill')), { code: 'SKILL_INVALID' });
-  assert.equal(selectTools({ messages: [{ role: 'user', content: 'Buatkan Excel data anggaran' }] }).fileFormat, 'xlsx');
+  assert.equal(parseCommand('Buatkan Excel data anggaran').command, undefined);
+  assert.equal(documents[parseCommand('/excel data anggaran').command], 'xlsx');
 });
 
 test('GitHub context reads one text file and keeps credentials on the fixed API origin', async () => {
@@ -127,6 +115,25 @@ test('model context and structured image inputs honor the selected transport', (
   const output = buildCodexPayload({ model: 'fixture', messages: [{ role: 'user', content }], webSearch: true }, false);
   assert.deepEqual(output.input[0].content, content);
   assert.deepEqual(output.tools, [{ type: 'web_search' }]);
+  assert.equal(output.tool_choice, 'required');
+  assert.equal(buildCodexPayload({ model: 'fixture', messages: [], webSearch: 'auto' }, false).tool_choice, 'auto');
+});
+
+test('a request with an exhausted generation budget still saves a terminal status', async () => {
+  const updates = [];
+  const response = streamReply({
+    request: new Request('https://example.test/'), model: 'fixture', messages: [], requestId: 'fixture', elapsedMs: 245_000,
+    save: async status => {
+      updates.push(status);
+      if (status === 'streaming') await new Promise(resolve => setTimeout(resolve, 10));
+      return true;
+    },
+    provider: { stream: () => assert.fail('must leave the deadline margin for final writes') },
+  });
+  const events = (await Array.fromAsync(readSseData(response.body))).map(JSON.parse);
+  assert.deepEqual(updates, ['streaming', 'failed']);
+  assert.equal(events.at(-1).reason, 'timeout');
+  assert.equal(events.at(-1).saved, true);
 });
 
 test('startup overload retries once and records usage and reasoning metadata', async () => {

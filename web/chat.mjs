@@ -12,7 +12,7 @@ let thread, messages = [], activeLeaf, models = [], preferences = {}, connection
 let temporary = false, transient = [], historyOpen = !compact.matches, running, editing, historyPage = 0;
 let messagePage = 0, olderMessages = false;
 let renderModule, searchTimer, codexTransactionId;
-let activeCollection, archiveOpen = false, favorites = [], toolMode = '', github = '', files = [];
+let activeCollection, archiveOpen = false, favorites = [], searchWeb = false, github = '', files = [];
 let workspaceModule, pickerOrigin, searchVersion = 0, searchPage = 0, cancelDictation, renameTarget, menuTarget, editDraft;
 const draftEdits = new Map();
 const draftWrites = new Map();
@@ -62,9 +62,9 @@ function lock(message = '') {
   }
   status('chatStatus');
   $('codexForm').reset();
-  files = []; favorites = []; activeCollection = null; archiveOpen = false; github = ''; toolMode = '';
-  for (const button of document.querySelectorAll('[data-tool],#toggleArchive')) button.setAttribute('aria-pressed', 'false');
-  $('toolsMenu').querySelector('summary').textContent = 'Alat';
+  files = []; favorites = []; activeCollection = null; archiveOpen = false; github = ''; searchWeb = false;
+  $('searchWeb').setAttribute('aria-pressed', 'false');
+  $('toggleArchive').setAttribute('aria-pressed', 'false');
   $('clearCollection').hidden = true;
   showAttachments();
   $('codexAuthorize').removeAttribute('href');
@@ -136,6 +136,7 @@ function resetSelection() {
   workspaceVersion++;
   $('chatPrompt').value = '';
   $('slashCommands').hidden = true;
+  searchWeb = false;
   files = []; github = '';
   showAttachments();
   status('chatStatus');
@@ -919,7 +920,8 @@ function syncRunning() {
   if (running) $('slashCommands').hidden = true;
   $('sendMessage').disabled = !models.length || !($('chatPrompt').value.trim()) || Boolean(uploadRequest);
   for (const id of ['modelPicker', 'reasoningPicker', 'chatModel', 'chatReasoning']) $(id).disabled = Boolean(running);
-  for (const button of document.querySelectorAll('[data-tool]')) button.disabled = Boolean(running) || preferences.web_mode === 'disabled';
+  $('searchWeb').disabled = Boolean(running) || !models.length || preferences.web_mode === 'disabled';
+  $('searchWeb').setAttribute('aria-pressed', String(searchWeb));
   $('cancelEdit').hidden = !editing || Boolean(running);
 }
 function sizePrompt() {
@@ -997,8 +999,11 @@ async function respond({ regenerate, continueReply = false } = {}) {
   let reply, user, finalStatus, started = false, markdownTimer;
   try {
     if (!temporary && !thread) {
+      discardDraftEdit(oldDraft);
+      await draftWrites.get(oldDraft)?.catch(() => {});
+      if (running !== current || version !== workspaceVersion) return;
       const { thread: created } = await api('/threads', { method: 'POST', signal: controller.signal,
-        body: activeCollection ? { collectionId: activeCollection.id } : {} });
+        body: { draft: prompt, ...(activeCollection && { collectionId: activeCollection.id }) } });
       if (running !== current || version !== workspaceVersion) return;
       thread = created;
       showPermalink(thread.id);
@@ -1010,7 +1015,7 @@ async function respond({ regenerate, continueReply = false } = {}) {
       ...(continueReply && temporary && { continuation: regenerate.content }), threadId: temporary ? undefined : thread.id,
       parentId: temporary ? undefined : selectedEdit ? selectedEdit.parent_id : activeLeaf || null, context,
       ...(!temporary && { attachmentIds: (files.length ? files : selectedEdit?.attachments || []).map(file => file.id), collectionId: thread?.collection_id,
-        memory: memoryEnabled() }), ...(toolMode && { tool: toolMode }), ...(github && { github }) };
+        memory: memoryEnabled() }), ...(searchWeb && { tool: 'web' }), ...(github && { github }) };
     const encoder = new TextEncoder();
     let serialized = JSON.stringify(body);
     while (context?.length && encoder.encode(serialized).byteLength > requestBytes) {
@@ -1050,10 +1055,10 @@ async function respond({ regenerate, continueReply = false } = {}) {
             $('threadTitle').textContent = thread.title;
           }
         }
-        if (!temporary && !regenerate && !selectedEdit) clearDraft(oldDraft);
+        if (!temporary && !regenerate && !selectedEdit) clearDraft(draftKey());
         $('chatPrompt').value = selectedEdit ? editDraft ?? '' : '';
         editing = null; editDraft = undefined;
-        files = []; github = ''; showAttachments(); sizePrompt(); renderMessages(); scrollToBottom();
+        files = []; github = ''; searchWeb = false; showAttachments(); sizePrompt(); renderMessages(); scrollToBottom();
       } else if (['text.delta', 'text.replace'].includes(event.type) && reply) {
         const follow = nearBottom();
         if (event.type === 'text.replace') reply.content = event.text;
@@ -1109,7 +1114,10 @@ async function respond({ regenerate, continueReply = false } = {}) {
   } finally {
     if (running === current && version === workspaceVersion) {
       if (reply) reply.status = finalStatus || (controller.signal.aborted ? 'stopped' : reply.content ? 'partial' : 'failed');
-      if (!started && !regenerate) $('chatPrompt').value = prompt;
+      if (!started && !regenerate) {
+        $('chatPrompt').value = prompt;
+        queueDraft();
+      }
       running = null;
       sizePrompt(); syncRunning(); renderMessages();
       if (!temporary && started) loadHistory();
@@ -1230,7 +1238,6 @@ async function addFiles(values) {
   }
 }
 async function openWorkspace(kind, initial) {
-  $('toolsMenu').open = false;
   if ($('preferencesDialog').open) $('preferencesDialog').close();
   const dialog = $('workspaceDialog');
   const panel = kind === 'artifact' && !compact.matches;
@@ -1289,12 +1296,10 @@ $('chatPrompt').addEventListener('paste', event => {
   const images = [...event.clipboardData.files].filter(file => file.type.startsWith('image/'));
   if (images.length) { event.preventDefault(); addFiles(images); }
 });
-for (const button of document.querySelectorAll('[data-tool]')) button.onclick = () => {
-  if (running || preferences.web_mode === 'disabled') return;
-  toolMode = toolMode === button.dataset.tool ? '' : button.dataset.tool;
-  for (const entry of document.querySelectorAll('[data-tool]')) entry.setAttribute('aria-pressed', String(toolMode === entry.dataset.tool));
-  $('toolsMenu').querySelector('summary').textContent = toolMode === 'research' ? 'Riset' : toolMode === 'web' ? 'Cari di web' : 'Alat';
-  $('toolsMenu').open = false;
+$('searchWeb').onclick = () => {
+  if ($('searchWeb').disabled) return;
+  searchWeb = !searchWeb;
+  syncRunning();
 };
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 if (SpeechRecognition) {
@@ -1320,7 +1325,7 @@ $('openPreferences').addEventListener('click', () => {
   $('instructions').value = preferences.custom_instruction || '';
   $('defaultModel').value = preferences.default_model || '';
   $('responseDetail').value = preferences.response_detail || 'balanced';
-  $('webMode').value = preferences.web_mode || 'auto';
+  $('webMode').value = preferences.web_mode === 'disabled' ? 'disabled' : 'auto';
   $('timeZone').value = preferences.time_zone || '';
   status('preferencesStatus');
   $('preferencesDialog').showModal();
@@ -1437,11 +1442,7 @@ $('preferencesForm').addEventListener('submit', async event => {
     });
     if (!signedIn) return;
     preferences = result.preferences;
-    if (preferences.web_mode === 'disabled') {
-      toolMode = '';
-      for (const button of document.querySelectorAll('[data-tool]')) button.setAttribute('aria-pressed', 'false');
-      $('toolsMenu').querySelector('summary').textContent = 'Alat';
-    }
+    if (preferences.web_mode === 'disabled') searchWeb = false;
     if (!running) renderThread();
     $('preferencesDialog').close();
     status('chatStatus', 'Pengaturan disimpan.');

@@ -117,7 +117,7 @@ test('a fresh device restores the newest chat, uses model defaults, and can star
     get('chatForm').requestSubmit();
     for (let i = 0; i < 10 && get('chatPrompt').readOnly; i++) await new Promise(setImmediate);
     assert.deepEqual(posts, [
-      { route: '/threads', body: '{}', contentType: 'application/json' },
+      { route: '/threads', body: '{"draft":"test"}', contentType: 'application/json' },
       { route: '/respond', threadId: created.id, content: 'test' },
     ]);
     assert.equal(get('threadTitle').textContent, 'test');

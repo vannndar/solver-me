@@ -30,13 +30,11 @@
     </section>
     <section id="chatWorkspace" class="chat-workspace" hidden>
       <aside id="chatHistory" aria-label="Riwayat percakapan">
-        <div class="history-heading"><h2>Workspace pribadi</h2><button id="closeHistory" class="quiet icon-button" type="button" aria-label="Tutup riwayat" title="Tutup riwayat"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14"/></svg></button></div>
+        <div class="history-heading"><h2>Riwayat</h2><button id="closeHistory" class="quiet icon-button" type="button" aria-label="Tutup riwayat" title="Tutup riwayat"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14"/></svg></button></div>
         <button id="newThread" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Chat baru</button>
-        <nav class="workspace-nav" aria-label="Workspace">
+        <nav class="workspace-nav" aria-label="Riwayat dan pustaka">
           <button id="openChatSearch" class="quiet" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>Cari chat <kbd>Ctrl K</kbd></button>
-          <button data-workspace="project" class="quiet" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v11H3z"/></svg>Proyek</button>
           <button data-workspace="file" class="quiet" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8m-8 5h5"/></svg>Pustaka</button>
-          <button data-workspace="artifact" class="quiet" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="m10 9-3 3 3 3m4-6 3 3-3 3"/></svg>Artefak</button>
           <button id="toggleArchive" class="quiet" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v4H4zm2 4v9h12v-9m-8 4h4"/></svg>Arsip</button>
         </nav>
         <div class="history-scroll">
@@ -94,14 +92,7 @@
             <div class="composer-actions">
               <input id="chatFiles" type="file" accept="image/png,image/jpeg,image/webp,.pdf,.docx,.txt,.md,.csv,.json" multiple hidden>
               <button id="attachFiles" class="quiet icon-button" type="button" aria-label="Lampirkan file" title="Lampirkan file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-              <details id="toolsMenu" class="composer-tools"><summary>Alat</summary><div>
-                <button type="button" data-tool="web" aria-pressed="false">Cari di web</button>
-                <button type="button" data-tool="research" aria-pressed="false">Riset</button>
-                <button type="button" data-workspace="github">File GitHub</button>
-                <button type="button" data-workspace="image" hidden>Buat gambar</button>
-                <button type="button" data-workspace="prompt">Prompt tersimpan</button>
-                <button type="button" data-workspace="compare">Bandingkan model</button>
-              </div></details>
+              <button id="searchWeb" class="quiet composer-web" type="button" aria-pressed="false" aria-label="Cari di web" title="Cari di web dengan teks pesan ini"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18m-9-9a15 15 0 0 1 0 18 15 15 0 0 1 0-18"/></svg><span>Web</span></button>
               <button id="voiceInput" class="quiet icon-button" type="button" aria-label="Dikte pesan" title="Dikte pesan" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4"/></svg></button>
               <span class="composer-spacer"></span>
               <div id="modelField" class="picker-field" hidden><select id="chatModel" hidden></select><button id="modelPicker" class="quiet picker-button" type="button" aria-haspopup="dialog"></button></div>
@@ -181,16 +172,23 @@
           <option value="detailed">Mendetail</option><option value="comprehensive">Menyeluruh</option>
         </select></label>
         <label>Pencarian web <select id="webMode">
-          <option value="auto">Otomatis</option><option value="always">Selalu cari</option><option value="disabled">Nonaktif</option>
+          <option value="auto">Otomatis</option><option value="disabled">Nonaktif</option>
         </select></label>
         <label>Zona waktu <input id="timeZone" maxlength="80" placeholder="Ikuti perangkat" spellcheck="false"></label>
         <button class="primary wide" type="submit">Simpan</button>
       </form>
-      <div class="settings-actions">
-        <button type="button" data-workspace="memory">Kelola memori</button>
-        <button type="button" data-workspace="prompt">Prompt tersimpan</button>
-        <button type="button" data-workspace="skill">Kelola skill</button>
-      </div>
+      <details class="settings-extras"><summary>Fitur tambahan</summary>
+        <div class="settings-actions">
+          <button type="button" data-workspace="project">Proyek dan folder</button>
+          <button type="button" data-workspace="artifact">Artefak</button>
+          <button type="button" data-workspace="github">File GitHub</button>
+          <button type="button" data-workspace="image" hidden>Buat gambar</button>
+          <button type="button" data-workspace="compare">Bandingkan model</button>
+          <button type="button" data-workspace="memory">Kelola memori</button>
+          <button type="button" data-workspace="prompt">Prompt tersimpan</button>
+          <button type="button" data-workspace="skill">Kelola skill</button>
+        </div>
+      </details>
       </section>
       <section data-panel="usage" hidden><h3>7 hari terakhir</h3><div id="providerUsage" aria-live="polite"></div></section>
       <section data-panel="session" hidden>
