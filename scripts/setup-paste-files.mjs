@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { execFileSync } from 'node:child_process';
+import { MAX_FILE_BYTES } from '../lib/paste-files.mjs';
 
 const config = parseEnv(readFileSync(new URL('../.env.supabase.local',import.meta.url),'utf8'));
 if(!config.SUPABASE_PROJECT_REF || !config.SUPABASE_URL.includes(config.SUPABASE_PROJECT_REF)) throw new Error('SUPABASE_PROJECT_REF must match SUPABASE_URL');
@@ -26,8 +27,8 @@ run(['db','push','--remote','--skip-vault','--yes']);
 console.log('Applied private file bucket, metadata, and cleanup schedule.');
 const statusFile=new URL('../supabase/setup-status.json',import.meta.url);
 const status=JSON.parse(readFileSync(statusFile,'utf8'));
-for(const name of ['202611130003_paste_files.sql','202611130004_paste_file_cron.sql']){
+for(const name of ['202611130003_paste_files.sql','202611130004_paste_file_cron.sql','202612090001_paste_file_limit.sql']){
   const path=`supabase/migrations/${name}`; if(!status.migrations.includes(path))status.migrations.push(path);
 }
-Object.assign(status,{fileStorageBucket:'paste-files',fileStoragePrivate:true,maxFileBytes:5_000_000,fileCleanupFunction:'paste-file-cleanup'});
+Object.assign(status,{fileStorageBucket:'paste-files',fileStoragePrivate:true,maxFileBytes:MAX_FILE_BYTES,fileCleanupFunction:'paste-file-cleanup'});
 writeFileSync(statusFile,JSON.stringify(status,null,2)+'\n');

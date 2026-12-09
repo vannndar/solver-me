@@ -130,6 +130,82 @@ test('switching rooms clears authorized drafts and rejects late responses from t
   }
 });
 
+test('the file picker sends five 10 MB files directly and downloads an extensionless file as an attachment', async () => {
+  const html = readFileSync(new URL('../web/paste.html', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../web/paste.mjs', import.meta.url), 'utf8');
+  const dom = new JSDOM(html, { url: origin + '/paste', runScripts: 'outside-only', pretendToBeVisual: true });
+  const { window } = dom, get = id => window.document.getElementById(id);
+  Object.assign(window, { TextEncoder, Headers, AbortController, AbortSignal });
+  const expiresAt = Date.now() + 60_000;
+  window.sessionStorage.setItem('solver-paste-room', JSON.stringify({ roomId: room, capability,
+    expiresAt: new Date(expiresAt).toISOString() }));
+
+  const bytes = Buffer.alloc(10_000_000, 0xa5);
+  bytes[0] = 0;
+  bytes[bytes.length - 1] = 0xff;
+  const names = ['README', 'backup.zip', 'app.apk', 'video.mp4', 'data.unknown'];
+  const files = names.map(name => new File([bytes], name));
+  const attachments = files.map(file => ({ fileName: file.name, fileSize: file.size }));
+  const storageUrl = 'https://test-project.supabase.co/object/';
+  const type = 'application/octet-stream';
+  const uploaded = new Map();
+  let completed = false;
+  let download;
+  window.HTMLAnchorElement.prototype.click = function () {
+    download = { url: new URL(this.href), name: this.download };
+  };
+  window.fetch = async (path, init) => {
+    if (path.startsWith(storageUrl)) {
+      assert.equal(init.method, 'PUT');
+      assert.equal(init.headers['content-type'], type);
+      uploaded.set(path, init.body);
+      return new Response(null, { status: 200 });
+    }
+    if (path === '/api/paste/files') {
+      assert.deepEqual(JSON.parse(init.body).files, attachments);
+      return Response.json({ noteId: note, uploads: files.map((_, index) => ({
+        uploadUrl: storageUrl + index, contentType: type,
+      })) });
+    }
+    if (path.endsWith('/complete')) {
+      assert.equal(uploaded.size, files.length);
+      completed = true;
+      return Response.json({ note: { id: note } });
+    }
+    if (path === '/api/paste/files/0/download') return Response.json({
+      url: storageUrl + '0?download=README', fileName: 'README',
+    });
+    const listedFiles = files.map((file, index) => ({ id: String(index), name: file.name, size: file.size }));
+    return Response.json({ notes: completed ? [{ id: note, expiresAt, files: listedFiles }] : [] });
+  };
+
+  try {
+    window.eval(source);
+    const picker = get('pasteFile');
+    assert.equal(picker.hasAttribute('accept'), false);
+    Object.defineProperty(picker, 'files', { value: [
+      new File([bytes, new Uint8Array(1)], 'too-large.bin'), ...files, new File(['sixth'], 'extra'),
+    ] });
+    picker.dispatchEvent(new window.Event('change'));
+    assert.equal(get('selectedFiles').children.length, 5);
+    assert.match(get('pasteNotice').textContent, /10 MB/);
+    get('pasteForm').dispatchEvent(new window.Event('submit', { cancelable: true }));
+    await new Promise(setImmediate);
+    assert.equal(get('pasteNotice').textContent, 'Memo sent.');
+    assert.deepEqual([...uploaded.values()], files);
+
+    window.document.querySelector('[aria-label="Download README"]').click();
+    await new Promise(setImmediate);
+    assert.equal(download.name, 'README');
+    assert.equal(download.url.searchParams.get('download'), 'README');
+    const downloaded = new Response(uploaded.get(download.url.origin + download.url.pathname));
+    assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), bytes);
+  } finally {
+    window.dispatchEvent(new window.Event('pagehide'));
+    window.close();
+  }
+});
+
 test('a connected laptop shows a six-digit code and refreshes used codes automatically', async () => {
   const html = readFileSync(new URL('../web/paste.html', import.meta.url), 'utf8');
   const source = readFileSync(new URL('../web/paste.mjs', import.meta.url), 'utf8');
