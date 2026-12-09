@@ -3,7 +3,7 @@
 <html lang="id">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content,viewport-fit=cover">
   <title>Chat AI · Solver.me</title>
   <link rel="stylesheet" href="/shared.css">
   <link rel="stylesheet" href="/chat.css">
@@ -30,23 +30,32 @@
     </section>
     <section id="chatWorkspace" class="chat-workspace" hidden>
       <aside id="chatHistory" aria-label="Riwayat percakapan">
-        <div class="history-heading"><h2>Riwayat</h2><button id="closeHistory" class="quiet icon-button" type="button" aria-label="Tutup riwayat" title="Tutup riwayat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+        <div class="history-heading"><h2>Workspace pribadi</h2><button id="closeHistory" class="quiet icon-button" type="button" aria-label="Tutup riwayat" title="Tutup riwayat"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14"/></svg></button></div>
         <button id="newThread" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Chat baru</button>
-        <label for="chatSearch" class="chat-sr-only">Cari percakapan</label>
-        <input id="chatSearch" type="search" placeholder="Cari percakapan…">
-        <p id="historyEmpty" class="muted" hidden></p>
-        <div id="threadList"></div>
-        <button id="moreThreads" class="quiet wide" type="button" hidden>Muat lagi</button>
+        <nav class="workspace-nav" aria-label="Workspace">
+          <button id="openChatSearch" class="quiet" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>Cari chat <kbd>Ctrl K</kbd></button>
+          <button data-workspace="project" class="quiet" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v11H3z"/></svg>Proyek</button>
+          <button data-workspace="file" class="quiet" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8m-8 5h5"/></svg>Pustaka</button>
+          <button data-workspace="artifact" class="quiet" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="m10 9-3 3 3 3m4-6 3 3-3 3"/></svg>Artefak</button>
+          <button id="toggleArchive" class="quiet" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v4H4zm2 4v9h12v-9m-8 4h4"/></svg>Arsip</button>
+        </nav>
+        <div class="history-scroll">
+          <button id="clearCollection" class="quiet wide" type="button" hidden></button>
+          <p id="historyEmpty" class="muted" hidden></p>
+          <div id="threadList"></div>
+          <button id="moreThreads" class="quiet wide" type="button" hidden>Muat lagi</button>
+        </div>
+        <footer class="workspace-footer">
+          <button id="openPreferences" class="quiet workspace-profile" type="button" aria-label="Pengaturan chat"><span class="profile-mark" aria-hidden="true">S</span><span>Pengaturan<small id="connectionStatus" role="status"></small></span></button>
+        </footer>
       </aside>
       <div id="chatContent">
         <header class="chat-toolbar">
           <button id="historyToggle" class="quiet icon-button" type="button" aria-controls="chatHistory" aria-expanded="true" aria-label="Riwayat percakapan" title="Riwayat percakapan"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14"/></svg></button>
-          <div class="chat-title"><h1 id="threadTitle">Chat AI</h1><p id="connectionStatus" role="status"></p></div>
+          <div class="chat-title"><h1 id="threadTitle">Chat AI</h1></div>
           <div class="toolbar-actions">
             <button id="temporary" class="quiet" type="button" aria-pressed="false" hidden>Sementara</button>
-            <button id="openCodexDiagnostics" class="quiet icon-button" type="button" aria-label="Diagnostik Codex" title="Diagnostik Codex"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-6 4 12 3-6h6"/></svg></button>
-            <button id="openPreferences" class="quiet icon-button" type="button" aria-label="Pengaturan chat" title="Pengaturan chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6m8 4v6"/></svg></button>
-            <button id="logout" class="quiet" type="button" title="Keluar dari Chat AI di perangkat ini">Keluar</button>
+            <button id="toolbarSettings" class="quiet icon-button" type="button" aria-label="Pengaturan chat" title="Pengaturan chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6m8 4v6"/></svg></button>
           </div>
         </header>
         <div class="chat-thread" id="chatThread" tabindex="-1">
@@ -57,6 +66,8 @@
               <button id="renameThread" type="button">Ganti judul</button>
               <button id="pinThread" type="button">Sematkan</button>
               <button id="archiveThread" type="button">Arsipkan</button>
+              <button id="moveThread" type="button">Pindah folder</button>
+              <button id="copyPermalink" type="button">Salin tautan</button>
               <button id="exportMarkdown" type="button">Ekspor Markdown</button>
               <button id="exportJson" type="button">Ekspor JSON</button>
               <button id="deleteThread" type="button">Hapus percakapan</button>
@@ -65,7 +76,7 @@
           </div>
           <section id="chatEmpty" class="chat-empty" aria-labelledby="emptyTitle">
             <svg class="chat-symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5c-1.1 0-2.1-.2-3.1-.65L5 20l1.55-4.2a7.5 7.5 0 1 1 13.45-4.3Z"/><path d="M9 11.5h.01m3.5 0h.01m3.5 0h.01"/></svg>
-            <h2 id="emptyTitle">Mulai percakapan</h2>
+            <h2 id="emptyTitle">Apa yang ingin Anda bahas?</h2>
             <p id="emptyHint"></p>
           </section>
           <div id="messages" aria-live="off"></div>
@@ -75,10 +86,23 @@
           <p id="chatStatus" role="status" class="status" hidden></p>
           <form id="chatForm">
             <label for="chatPrompt" class="chat-sr-only">Pesan</label>
+            <div id="attachmentList" class="attachment-list" hidden></div>
             <textarea id="chatPrompt" rows="2" enterkeyhint="send" placeholder="Tulis pesan…" required disabled></textarea>
             <div class="composer-actions">
-              <label id="modelField" hidden><span class="chat-sr-only">Model</span><select id="chatModel"></select></label>
-              <label id="reasonField" hidden><span class="chat-sr-only">Tingkat penalaran</span><select id="chatReasoning" title="Tingkat penalaran"></select></label>
+              <input id="chatFiles" type="file" accept="image/png,image/jpeg,image/webp,.pdf,.docx,.txt,.md,.csv,.json" multiple hidden>
+              <button id="attachFiles" class="quiet icon-button" type="button" aria-label="Lampirkan file" title="Lampirkan file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+              <details id="toolsMenu" class="composer-tools"><summary>Alat</summary><div>
+                <button type="button" data-tool="web" aria-pressed="false">Cari di web</button>
+                <button type="button" data-tool="research" aria-pressed="false">Riset</button>
+                <button type="button" data-workspace="github">File GitHub</button>
+                <button type="button" data-workspace="image" hidden>Buat gambar</button>
+                <button type="button" data-workspace="prompt">Prompt tersimpan</button>
+                <button type="button" data-workspace="compare">Bandingkan model</button>
+              </div></details>
+              <button id="voiceInput" class="quiet icon-button" type="button" aria-label="Dikte pesan" title="Dikte pesan" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4"/></svg></button>
+              <span class="composer-spacer"></span>
+              <label id="modelField" hidden><span class="chat-sr-only">Model</span><select id="chatModel" hidden></select><button id="modelPicker" class="quiet picker-button" type="button" aria-haspopup="dialog"></button></label>
+              <label id="reasonField" hidden><span class="chat-sr-only">Tingkat penalaran</span><select id="chatReasoning" hidden></select><button id="reasoningPicker" class="quiet picker-button" type="button" aria-haspopup="dialog"></button></label>
               <button id="sendMessage" class="primary icon-button" type="submit" aria-label="Kirim pesan" title="Kirim pesan" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
               <button id="stopMessage" class="quiet icon-button" type="button" aria-label="Hentikan respons" title="Hentikan respons" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1"/></svg></button>
             </div>
@@ -87,6 +111,22 @@
         </div>
       </div>
     </section>
+    <dialog id="searchDialog" aria-labelledby="searchTitle">
+      <form method="dialog" class="dialog-heading"><h2 id="searchTitle">Cari percakapan</h2><button>Tutup</button></form>
+      <label for="chatSearch" class="chat-sr-only">Cari judul atau isi pesan</label>
+      <input id="chatSearch" type="search" placeholder="Cari judul atau isi pesan…" autocomplete="off">
+      <div id="searchResults" class="list-panel" aria-live="polite"></div>
+      <button id="moreSearch" class="quiet" type="button" hidden>Muat lagi</button>
+    </dialog>
+    <dialog id="pickerDialog" aria-labelledby="pickerTitle">
+      <form method="dialog" class="dialog-heading"><h2 id="pickerTitle"></h2><button>Tutup</button></form>
+      <div id="pickerChoices" class="list-panel"></div>
+    </dialog>
+    <dialog id="workspaceDialog" aria-labelledby="workspaceTitle">
+      <form method="dialog" class="dialog-heading"><h2 id="workspaceTitle"></h2><button>Tutup</button></form>
+      <p id="workspaceStatus" class="status" role="status" hidden></p>
+      <div id="workspaceBody"></div>
+    </dialog>
     <dialog id="codexDialog" aria-labelledby="codexDialogTitle">
       <form method="dialog" class="dialog-heading"><h2 id="codexDialogTitle">Hubungkan Codex</h2><button>Tutup</button></form>
       <a id="codexAuthorize" target="_blank" rel="noopener noreferrer" hidden>Login ke OpenAI</a>
@@ -108,14 +148,41 @@
       <button id="testCodex" class="primary" type="button" disabled>Tes inference</button>
     </dialog>
     <dialog id="preferencesDialog" aria-labelledby="preferencesTitle">
-      <form method="dialog" class="dialog-heading"><h2 id="preferencesTitle">Pengaturan chat</h2><button>Batal</button></form>
+      <form method="dialog" class="dialog-heading"><h2 id="preferencesTitle">Pengaturan</h2><button>Tutup</button></form>
+      <div class="settings-layout">
+      <nav class="settings-nav" aria-label="Bagian pengaturan">
+        <button class="quiet" type="button" data-settings="provider">Provider Codex</button>
+        <button class="quiet" type="button" data-settings="general">Personalisasi</button>
+        <button class="quiet" type="button" data-settings="usage">Penggunaan</button>
+        <button class="quiet" type="button" data-settings="session">Sesi perangkat</button>
+      </nav>
+      <section id="providerSettings" data-panel="provider">
+        <h3>Koneksi akun</h3>
+        <dl id="providerAccount" class="provider-account"></dl>
+        <h3>Kuota Codex</h3>
+        <div id="providerQuota" class="quota-windows" aria-live="polite"></div>
+        <div class="settings-actions">
+          <button id="refreshProvider" type="button">Perbarui status</button>
+          <button id="openCodexDiagnostics" type="button">Tes koneksi</button>
+          <button id="providerConnect" class="primary" type="button" hidden>Hubungkan Codex</button>
+        </div>
+        <button id="disconnectCodex" class="quiet" type="button" hidden>Putuskan Codex di semua perangkat</button>
+      </section>
+      <section data-panel="general" hidden>
       <form id="preferencesForm">
         <label for="instructions">Instruksi khusus</label>
         <textarea id="instructions" rows="5" maxlength="8192"></textarea>
         <label id="defaultModelField" hidden>Model awal <select id="defaultModel"></select></label>
         <button class="primary wide" type="submit">Simpan</button>
       </form>
-      <button id="disconnectCodex" class="quiet" type="button" hidden>Putuskan Codex di semua perangkat</button>
+      <div class="settings-actions">
+        <button type="button" data-workspace="memory">Kelola memori</button>
+        <button type="button" data-workspace="prompt">Prompt tersimpan</button>
+      </div>
+      </section>
+      <section data-panel="usage" hidden><h3>7 hari terakhir</h3><div id="providerUsage" aria-live="polite"></div></section>
+      <section data-panel="session" hidden><h3>Perangkat ini</h3><button id="logout" type="button">Keluar dari Chat AI</button></section>
+      </div>
       <p id="preferencesStatus" class="status" role="status" hidden></p>
     </dialog>
     <dialog id="renameDialog" aria-labelledby="renameTitle">

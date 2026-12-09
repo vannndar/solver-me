@@ -10,6 +10,12 @@ let thread, messages = [], activeLeaf, models = [], preferences = {}, connection
 let temporary = false, transient = [], historyOpen = !compact.matches, running, editing, historyPage = 0;
 let messagePage = 0, olderMessages = false;
 let renderModule, searchTimer, codexTransactionId;
+let activeCollection, archiveOpen = false, favorites = [], toolMode = '', github = '', files = [];
+let workspaceModule, pickerOrigin, searchVersion = 0, searchPage = 0, cancelDictation;
+const draftEdits = new Map();
+const draftWrites = new Map();
+const draftKey = () => thread?.id || 'new';
+const chatPageId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 function status(id, message = '', error = false) {
   $(id).textContent = message;
@@ -34,17 +40,25 @@ async function api(path, { method = 'GET', body, signal } = {}) {
 
 function lock(message = '') {
   running?.controller.abort();
+  uploadRequest?.abort();
+  cancelDictation?.();
+  window.speechSynthesis?.cancel();
   running = null; signedIn = false;
   workspaceVersion++; historyRequest++; sessionVersion++;
   thread = undefined; messages = []; transient = []; activeLeaf = undefined;
   temporary = false; preferences = {}; models = []; editing = null; connection = null;
-  for (const id of ['preferencesDialog','renameDialog','codexDialog','codexDiagnostics']) if ($(id).open) $(id).close();
+  for (const id of ['preferencesDialog','renameDialog','codexDialog','codexDiagnostics','pickerDialog','searchDialog','workspaceDialog']) if ($(id).open) $(id).close();
   for (const id of ['messages','threadList','branches','chatModel','defaultModel','chatReasoning']) $(id).replaceChildren();
   for (const id of ['chatPassword','chatPrompt','instructions','newTitle','chatSearch','threadTitle','connectionStatus']) {
     if ('value' in $(id)) $(id).value = ''; else $(id).textContent = '';
   }
   status('chatStatus');
   $('codexForm').reset();
+  files = []; favorites = []; activeCollection = null; archiveOpen = false; github = ''; toolMode = '';
+  for (const button of document.querySelectorAll('[data-tool],#toggleArchive')) button.setAttribute('aria-pressed', 'false');
+  $('toolsMenu').querySelector('summary').textContent = 'Alat';
+  $('clearCollection').hidden = true;
+  showAttachments();
   $('codexAuthorize').removeAttribute('href');
   $('connectCodex').disabled = $('codexFinish').disabled = $('disconnectCodex').disabled = false;
   $('chatWorkspace').hidden = true; $('chatGate').hidden = false;
@@ -85,8 +99,9 @@ function closeHistory(restoreFocus = true) {
 $('historyToggle').addEventListener('click', () => {
   if (historyOpen) closeHistory();
   else { setHistory(true); $('newThread').focus(); }
+  if (!compact.matches) saveSidebar();
 });
-$('closeHistory').addEventListener('click', () => closeHistory());
+$('closeHistory').addEventListener('click', () => { closeHistory(); if (!compact.matches) saveSidebar(); });
 $('chatHistory').addEventListener('keydown', event => {
   if (event.key === 'Escape') closeHistory();
   if (event.key !== 'Tab' || !compact.matches) return;
@@ -98,12 +113,22 @@ $('chatHistory').addEventListener('keydown', event => {
   }
 });
 compact.addEventListener('change', () => setHistory(!compact.matches));
+function saveSidebar() {
+  try { localStorage.setItem('solver-chat-sidebar', String(historyOpen)); } catch { /* Layout still works. */ }
+}
+function restoreSidebar() {
+  try { return !compact.matches && localStorage.getItem('solver-chat-sidebar') !== 'false'; }
+  catch { return !compact.matches; }
+}
 
 function resetSelection() {
   running?.controller.abort();
+  uploadRequest?.abort();
   running = null; editing = null;
   workspaceVersion++;
   $('chatPrompt').value = '';
+  files = []; github = '';
+  showAttachments();
   status('chatStatus');
 }
 
@@ -116,12 +141,17 @@ function sizeAwareModel() {
   $('chatReasoning').replaceChildren(new Option(defaultLabel, ''),
     ...options.map(value => new Option(value, value)));
   if (options.includes(reasoning)) $('chatReasoning').value = reasoning;
+  $('modelPicker').textContent = selected?.label || selected?.id || 'Model';
+  $('modelPicker').title = $('modelPicker').textContent;
+  $('reasoningPicker').textContent = $('chatReasoning').value || defaultLabel;
   $('chatPrompt').disabled = !selected;
   syncRunning();
   $('temporary').hidden = !models.length;
   $('modelField').hidden = !models.length;
   $('defaultModelField').hidden = !models.length;
   $('temporary').setAttribute('aria-pressed', String(temporary));
+  $('attachFiles').hidden = temporary;
+  document.querySelector('[data-workspace=image]').hidden = !connection?.canGenerateImage || temporary;
 }
 
 function renderThread() {
@@ -137,13 +167,14 @@ function renderThread() {
   $('disconnectCodex').hidden = !connection?.canConnect || !connection.connected;
   $('temporaryNotice').hidden = !temporary;
   $('temporaryNotice').textContent = temporary ? connection?.temporaryNotice || '' : '';
-  $('emptyTitle').textContent = models.length ? 'Mulai percakapan' : 'Chat dengan Codex';
-  $('emptyHint').textContent = models.length ? 'Tulis pesan di bawah untuk memulai.' : !connection
+  $('emptyTitle').textContent = models.length ? 'Apa yang ingin Anda bahas?' : 'Chat dengan Codex';
+  $('emptyHint').textContent = models.length ? '' : !connection
     ? 'Memeriksa koneksi Codex.'
     : connection.connected ? 'Model akan muncul di kolom pesan saat tersedia.'
     : connection.canConnect ? 'Hubungkan akun OpenAI untuk mulai mengirim pesan.'
     : connection.setupIssue?.message || 'Kolom pesan aktif setelah koneksi OAuth ChatGPT tersedia di server Solver.me.';
   $('threadActions').hidden = !thread || temporary;
+  $('providerConnect').hidden = $('connectCodex').hidden;
   $('olderMessages').hidden = temporary || !olderMessages;
   $('pinThread').textContent = thread?.pinned ? 'Lepas sematan' : 'Sematkan';
   $('archiveThread').textContent = thread?.archived_at ? 'Kembalikan dari arsip' : 'Arsipkan';
@@ -188,6 +219,23 @@ async function copyText(text) {
   catch { status('chatStatus', 'Pilih teks dan salin secara manual.', true); }
 }
 
+const icons = {
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  edit: '<path d="m4 20 4-1 11-11-3-3L5 16zM14 7l3 3"/>',
+  retry: '<path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/>',
+  speak: '<path d="M3 9h4l5-4v14l-5-4H3zm13 0a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/>',
+  left: '<path d="m14 6-6 6 6 6"/>',
+  right: '<path d="m10 6 6 6-6 6"/>',
+  artifact: '<path d="M6 3h9l3 3v15H6zM9 12h6m-6 4h6"/>',
+};
+function icon(control, name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.innerHTML = icons[name];
+  control.append(svg);
+}
+
 function formatUsage(usage) {
   if (!usage || typeof usage !== 'object') return '';
   const parts = [`${usage.inputTokens ?? 0} in`, `${usage.outputTokens ?? 0} out`, `${usage.totalTokens ?? 0} token`];
@@ -210,6 +258,7 @@ function renderMessages() {
   const fragment = document.createDocumentFragment();
   const conversation = activeMessages();
   $('chatEmpty').hidden = Boolean(conversation.length);
+  $('chatContent').dataset.empty = String(!conversation.length);
   for (const value of conversation) {
     const row = document.createElement('article');
     row.className = 'message ' + value.role;
@@ -219,10 +268,42 @@ function renderMessages() {
     const body = document.createElement('div');
     body.className = 'message-body plain';
     body.textContent = value.content;
-    row.append(who, body);
-    if (value.role === 'assistant' && !['pending','streaming'].includes(value.status) && value.content) {
+    row.append(who);
+    if (value.reasoning_summary) {
+      const detail = document.createElement('details');
+      detail.className = 'reasoning-summary';
+      const summary = document.createElement('summary');
+      summary.textContent = 'Ringkasan penalaran';
+      const note = document.createElement('p');
+      note.textContent = value.reasoning_summary;
+      detail.append(summary, note); row.append(detail);
+    }
+    row.append(body);
+    if (value.role === 'assistant' && value.content) {
       body.dataset.format = value.content;
       formatMessage(body, value.content);
+    }
+    if (value.sources?.length) {
+      const links = document.createElement('div');
+      links.className = 'source-links';
+      for (const source of value.sources) {
+        if (!/^https:\/\//i.test(source.url)) continue;
+        const link = document.createElement('a');
+        link.href = source.url; link.rel = 'noopener noreferrer'; link.target = '_blank';
+        link.textContent = source.title; links.append(link);
+      }
+      row.append(links);
+    }
+    if (value.attachments?.length) {
+      const links = document.createElement('div');
+      links.className = 'attachment-list';
+      for (const file of value.attachments) {
+        if (!chatPageId.test(file.id)) continue;
+        const link = document.createElement('a');
+        link.href = '/api/chat/workspace/' + file.id + '/download'; link.textContent = file.name;
+        links.append(link);
+      }
+      row.append(links);
     }
     const label = document.createElement('small');
     label.className = 'response-status';
@@ -233,22 +314,48 @@ function renderMessages() {
     row.append(label);
     const actions = document.createElement('div');
     actions.className = 'message-actions';
-    function button(text, handler) {
+    function button(text, symbol, handler) {
       const control = document.createElement('button');
-      control.type = 'button'; control.className = 'quiet'; control.textContent = text;
+      control.type = 'button'; control.className = 'quiet icon-button'; control.title = text;
+      control.setAttribute('aria-label', text);
+      icon(control, symbol);
       control.addEventListener('click', handler);
       actions.append(control);
     }
-    if (value.content) button('Salin', () => copyText(value.content));
+    if (value.content) button('Salin pesan', 'copy', () => copyText(value.content));
     if (!temporary && models.length && value.role === 'user' && !running) {
-      button('Edit pesan', () => {
+      button('Edit pesan', 'edit', () => {
         editing = value; $('chatPrompt').value = value.content;
         status('chatStatus', 'Edit pesan lalu kirim untuk membuat cabang baru.');
         $('chatPrompt').focus();
       });
     }
     if (!temporary && models.length && value.role === 'assistant' && !running && !['streaming','pending'].includes(value.status)) {
-      button(value.status === 'completed' ? 'Buat ulang' : 'Coba lagi', () => respond({ regenerate: value }));
+      button(value.status === 'completed' ? 'Buat ulang dengan model terpilih' : 'Coba lagi', 'retry', () => respond({ regenerate: value }));
+    }
+    if (value.role === 'assistant' && value.content && value.status === 'completed') {
+      if ('speechSynthesis' in window && 'SpeechSynthesisUtterance' in window) {
+        button('Bacakan atau hentikan', 'speak', () => {
+          if (speechSynthesis.speaking) speechSynthesis.cancel();
+          else {
+            const speech = new SpeechSynthesisUtterance(value.content);
+            speech.lang = document.documentElement.lang || 'id';
+            speechSynthesis.speak(speech);
+          }
+        });
+      }
+      if (!temporary) button('Buka di Artefak', 'artifact', () => openWorkspace('artifact', value.content));
+    }
+    if (!temporary && value.role === 'assistant' && !running) {
+      const versions = messages.filter(candidate => candidate.role === 'assistant' && candidate.parent_id === value.parent_id);
+      const index = versions.findIndex(candidate => candidate.id === value.id);
+      if (versions.length > 1) {
+        if (index > 0) button('Versi sebelumnya', 'left', () => changeThread({ leafId: versions[index - 1].id }));
+        const counter = document.createElement('small');
+        counter.textContent = (index + 1) + ' / ' + versions.length;
+        actions.append(counter);
+        if (index < versions.length - 1) button('Versi berikutnya', 'right', () => changeThread({ leafId: versions[index + 1].id }));
+      }
     }
     row.append(actions);
     fragment.append(row);
@@ -268,6 +375,61 @@ $('chatModel').addEventListener('change', () => {
   sizeAwareModel();
 });
 
+function picker(kind, show = true) {
+  const isModel = kind === 'model';
+  const control = $(isModel ? 'chatModel' : 'chatReasoning');
+  const list = $('pickerChoices');
+  $('pickerTitle').textContent = isModel ? 'Pilih model' : 'Tingkat penalaran';
+  list.replaceChildren();
+  const ordered = isModel ? [...models].sort((a, b) => Number(isFavorite(b)) - Number(isFavorite(a))) :
+    [...control.options].map(option => ({ id: option.value, label: option.textContent }));
+  for (const choice of ordered) {
+    const row = document.createElement('div'); row.className = 'selection';
+    const select = document.createElement('button'); select.type = 'button'; select.className = 'quiet';
+    select.textContent = choice.label || choice.id;
+    select.setAttribute('aria-current', String(control.value === choice.id));
+    if (isModel) {
+      const info = document.createElement('small');
+      const details = [choice.id, choice.contextWindow && new Intl.NumberFormat('id').format(choice.contextWindow) + ' token',
+        choice.capabilities?.imageInput && 'Gambar', choice.description].filter(Boolean);
+      info.textContent = details.join(' · ');
+      select.append(info);
+    }
+    select.onclick = () => {
+      control.value = choice.id;
+      if (isModel) control.dispatchEvent(new Event('change'));
+      else sizeAwareModel();
+      $('pickerDialog').close();
+    };
+    row.append(select);
+    if (isModel) {
+      const star = document.createElement('button'); star.type = 'button';
+      star.textContent = isFavorite(choice) ? '★' : '☆';
+      star.setAttribute('aria-label', (isFavorite(choice) ? 'Hapus favorit ' : 'Jadikan favorit ') + choice.id);
+      star.onclick = async () => {
+        const saved = isFavorite(choice);
+        try {
+          if (saved) {
+            await api('/workspace/' + saved.id, { method: 'DELETE' });
+            favorites = favorites.filter(value => value.id !== saved.id);
+          } else {
+            const result = await api('/workspace', { method: 'POST', body: { kind: 'favorite', key: choice.id, name: choice.id } });
+            favorites.push(result.item);
+          }
+          if ($('pickerDialog').open) picker('model', false);
+        } catch (error) { status('chatStatus', error.message, true); }
+      };
+      row.append(star);
+    }
+    list.append(row);
+  }
+  if (show) { pickerOrigin = document.activeElement; $('pickerDialog').showModal(); list.querySelector('button[aria-current=true]')?.focus(); }
+}
+function isFavorite(model) { return favorites.find(value => value.resource_key === model.id); }
+$('modelPicker').onclick = () => picker('model');
+$('reasoningPicker').onclick = () => picker('reasoning');
+$('pickerDialog').addEventListener('close', () => pickerOrigin?.focus());
+
 function historyItems(rows, append) {
   const list = $('threadList');
   if (!append) list.replaceChildren();
@@ -283,16 +445,30 @@ function historyItems(rows, append) {
       heading.textContent = category;
       group.append(heading); list.append(group);
     }
-    if ([...group.children].some(element => element.dataset.thread === value.id)) continue;
+    if ([...group.children].some(element => element.dataset.row === value.id)) continue;
+    const row = document.createElement('div');
+    row.className = 'history-row'; row.dataset.row = value.id;
     const button = document.createElement('button');
     button.type = 'button'; button.className = 'quiet'; button.dataset.thread = value.id;
     button.textContent = value.title;
     button.addEventListener('click', () => openThread(value.id));
-    group.append(button);
+    const more = document.createElement('button');
+    more.type = 'button'; more.className = 'quiet row-menu'; more.textContent = '⋯';
+    more.setAttribute('aria-label', 'Opsi untuk ' + value.title);
+    more.onclick = async () => {
+      if (thread?.id !== value.id) await openThread(value.id);
+      if (thread?.id === value.id) {
+        const menu = $('threadActions').querySelector('details');
+        menu.open = true;
+        menu.querySelector('summary').focus();
+      }
+    };
+    row.append(button, more);
+    group.append(row);
   }
   const empty = !list.querySelector('[data-thread]');
   $('historyEmpty').hidden = !empty;
-  $('historyEmpty').textContent = $('chatSearch').value.trim() ? 'Percakapan tidak ditemukan.' : 'Belum ada percakapan.';
+  $('historyEmpty').textContent = archiveOpen ? 'Arsip kosong.' : 'Belum ada percakapan.';
   for (const tile of list.querySelectorAll('[data-thread]')) {
     if (!temporary && tile.dataset.thread === thread?.id) tile.setAttribute('aria-current', 'true');
     else tile.removeAttribute('aria-current');
@@ -302,7 +478,8 @@ function historyItems(rows, append) {
 async function loadHistory(append = false) {
   const version = ++historyRequest;
   const page = append ? historyPage + 1 : 0;
-  const query = new URLSearchParams({ page: String(page), q: $('chatSearch').value });
+  const query = new URLSearchParams({ page: String(page), archive: archiveOpen ? 'yes' : 'no' });
+  if (activeCollection) query.set('collection', activeCollection.id);
   try {
     const result = await api('/threads?' + query);
     if (!signedIn || version !== historyRequest) return;
@@ -314,9 +491,101 @@ async function loadHistory(append = false) {
 }
 $('chatSearch').addEventListener('input', () => {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => loadHistory(), 200);
+  searchTimer = setTimeout(() => searchChats(), 190);
 });
 $('moreThreads').addEventListener('click', () => loadHistory(true));
+$('toggleArchive').onclick = () => {
+  archiveOpen = !archiveOpen;
+  $('toggleArchive').setAttribute('aria-pressed', String(archiveOpen));
+  loadHistory();
+};
+$('clearCollection').onclick = () => chooseCollection(null);
+function chooseCollection(value) {
+  activeCollection = value;
+  $('clearCollection').hidden = !value;
+  $('clearCollection').textContent = value ? value.name + ' ×' : '';
+  loadHistory();
+}
+
+async function searchChats(append = false) {
+  const version = ++searchVersion;
+  const query = $('chatSearch').value.trim();
+  const root = $('searchResults');
+  if (!append) { searchPage = 0; root.replaceChildren(); }
+  $('moreSearch').hidden = true;
+  if (!query) return;
+  const page = append ? searchPage + 1 : 0;
+  try {
+    const result = await api('/threads?' + new URLSearchParams({ q: query, page: String(page) }));
+    if (!$('searchDialog').open || version !== searchVersion) return;
+    searchPage = page;
+    if (!result.threads.length && !append) root.textContent = 'Percakapan tidak ditemukan.';
+    for (const item of result.threads) {
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'quiet';
+      button.textContent = item.title;
+      button.onclick = () => { $('searchDialog').close(); openThread(item.id); };
+      root.append(button);
+    }
+    $('moreSearch').hidden = !result.more;
+  } catch (error) { if (version === searchVersion) root.textContent = error.message; }
+}
+$('openChatSearch').onclick = () => {
+  $('searchDialog').showModal(); $('chatSearch').focus(); $('chatSearch').select(); searchChats();
+};
+$('moreSearch').onclick = () => searchChats(true);
+$('searchDialog').addEventListener('close', () => { if (historyOpen) $('openChatSearch').focus(); else $('historyToggle').focus(); });
+window.addEventListener('keydown', event => {
+  if (!signedIn || !(event.ctrlKey || event.metaKey)) return;
+  if (event.key.toLowerCase() === 'k' && !$('searchDialog').open && !document.querySelector('dialog[open]')) {
+    event.preventDefault(); $('openChatSearch').click();
+  } else if (event.key.toLowerCase() === 'o' && event.shiftKey && !document.querySelector('dialog[open]')) {
+    event.preventDefault(); $('newThread').click();
+  }
+});
+
+function permalink(id) {
+  const link = new URL('/chat', location.origin);
+  if (id) link.searchParams.set('chat', id);
+  return link;
+}
+function showPermalink(id) { history.replaceState(null, '', permalink(id)); }
+$('copyPermalink').onclick = () => { if (thread) copyText(permalink(thread.id).href); };
+
+function saveDraft(key, content, keepalive = false) {
+  const previous = draftWrites.get(key);
+  const send = () => keepalive ? fetch('/api/chat/workspace', { method: 'POST', credentials: 'same-origin', keepalive: true,
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'draft', key, name: 'Draf', content }) }) :
+    api('/workspace', { method: 'POST', body: { kind: 'draft', key, name: 'Draf', content } });
+  const next = Promise.resolve(previous).catch(() => {}).then(send);
+  draftWrites.set(key, next);
+  next.catch(() => { if (signedIn && key === draftKey()) status('chatStatus', 'Draf gagal disimpan.', true); })
+    .finally(() => { if (draftWrites.get(key) === next) draftWrites.delete(key); });
+  return next;
+}
+function queueDraft() {
+  if (!signedIn || temporary || editing) return;
+  const key = draftKey();
+  const content = $('chatPrompt').value.slice(0, 8000);
+  clearTimeout(draftEdits.get(key)?.timer);
+  const timer = setTimeout(() => { draftEdits.delete(key); saveDraft(key, content); }, 450);
+  draftEdits.set(key, { timer, content });
+}
+async function restoreDraft(version = workspaceVersion) {
+  const key = draftKey();
+  if (temporary) return;
+  try {
+    const unsent = draftEdits.get(key)?.content;
+    const value = unsent ?? (await api('/workspace?kind=draft&key=' + key)).items[0]?.content;
+    if (value && version === workspaceVersion && !$('chatPrompt').value) {
+      $('chatPrompt').value = value; sizePrompt(); syncRunning();
+    }
+  } catch { /* A missing draft leaves a usable composer. */ }
+}
+function clearDraft(key) {
+  clearTimeout(draftEdits.get(key)?.timer);
+  draftEdits.delete(key);
+  saveDraft(key, '');
+}
 
 async function openThread(id) {
   resetSelection();
@@ -325,21 +594,25 @@ async function openThread(id) {
     const data = await api('/threads/' + id + '/messages');
     if (version !== workspaceVersion) return;
     temporary = false; thread = data.thread; messages = data.messages; activeLeaf = thread.active_leaf_id;
+    showPermalink(id);
     messagePage = 0; olderMessages = Boolean(data.more);
     if (compact.matches) closeHistory(false);
     renderThread(); historyItems([], true);
     $('chatThread').focus();
     $('chatThread').scrollTop = $('chatThread').scrollHeight;
+    restoreDraft(version);
   } catch (error) { if (signedIn && version === workspaceVersion) status('chatStatus', error.message, true); }
 }
 $('newThread').addEventListener('click', () => {
   resetSelection();
   temporary = false; thread = undefined; activeLeaf = undefined;
   messages = []; transient = []; messagePage = 0; olderMessages = false;
+  showPermalink();
   if (compact.matches) closeHistory(false);
   try { sessionStorage.removeItem('solver-chat-thread'); } catch { /* No saved chat to clear. */ }
   renderThread();
   historyItems([], true);
+  restoreDraft();
   $(models.length ? 'chatPrompt' : 'chatThread').focus();
 });
 
@@ -440,13 +713,22 @@ function syncRunning() {
   $('sendMessage').hidden = Boolean(running);
   $('stopMessage').hidden = !running;
   $('chatPrompt').readOnly = Boolean(running);
-  $('sendMessage').disabled = !models.length || !($('chatPrompt').value.trim());
+  $('sendMessage').disabled = !models.length || !($('chatPrompt').value.trim()) || Boolean(uploadRequest);
 }
+function sizePrompt() {
+  const prompt = $('chatPrompt');
+  prompt.style.height = '0px';
+  prompt.style.height = Math.max(46, prompt.scrollHeight) + 'px';
+}
+window.visualViewport?.addEventListener('resize', () => {
+  document.body.style.setProperty('--chat-height', window.visualViewport.height + 'px');
+});
 $('stopMessage').addEventListener('click', () => running?.controller.abort());
 
 async function respond({ regenerate } = {}) {
   if (running || !models.length) return;
   const prompt = $('chatPrompt').value.trim();
+  const oldDraft = draftKey();
   if (!regenerate && !prompt) return;
   const version = workspaceVersion;
   const requestId = crypto.randomUUID();
@@ -459,17 +741,21 @@ async function respond({ regenerate } = {}) {
   const path = regenerate ? '/messages/' + regenerate.id + '/regenerate' : '/respond';
   running = current;
   syncRunning(); status('chatStatus', 'Menunggu respons…');
-  let reply, finalStatus, started = false;
+  let reply, user, finalStatus, started = false, markdownTimer;
   try {
     if (!temporary && !thread) {
-      const { thread: created } = await api('/threads', { method: 'POST', signal: controller.signal });
+      const { thread: created } = await api('/threads', { method: 'POST', signal: controller.signal,
+        ...(activeCollection && { body: { collectionId: activeCollection.id } }) });
       if (running !== current || version !== workspaceVersion) return;
       thread = created;
+      showPermalink(thread.id);
       renderThread();
     }
     const body = { requestId, modelId: $('chatModel').value, temporary, reasoning: $('chatReasoning').value || undefined,
       content: regenerate ? undefined : prompt, threadId: temporary ? undefined : thread.id,
-      parentId: temporary ? undefined : selectedEdit ? selectedEdit.parent_id : activeLeaf || null, context };
+      parentId: temporary ? undefined : selectedEdit ? selectedEdit.parent_id : activeLeaf || null, context,
+      ...(!temporary && { attachmentIds: files.map(file => file.id), collectionId: thread?.collection_id || activeCollection?.id,
+        memory: memoryEnabled() }), ...(toolMode && { tool: toolMode }), ...(github && { github }) };
     const response = await fetch('/api/chat' + path, {
       method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', cache: 'no-store',
       body: JSON.stringify(body), signal: controller.signal,
@@ -488,8 +774,8 @@ async function respond({ regenerate } = {}) {
       if (event.requestId !== requestId) continue;
       if (event.type === 'response.started') {
         started = true;
-        const user = event.user || { id: requestId + '-user', role: 'user', content: prompt, status: 'completed' };
-        reply = { ...event.answer, id: event.answer?.id || requestId, role: 'assistant', content: '', status: 'streaming' };
+        user = event.user || { id: requestId + '-user', role: 'user', content: prompt, status: 'completed' };
+        reply = { ...event.answer, id: event.answer?.id || requestId, role: 'assistant', content: '', status: 'streaming', sources: [] };
         if (temporary) transient.push(user, reply);
         else {
           if (event.user && !messages.some(value => value.id === user.id)) messages.push(user);
@@ -501,13 +787,37 @@ async function respond({ regenerate } = {}) {
             $('threadTitle').textContent = thread.title;
           }
         }
-        editing = null; $('chatPrompt').value = ''; renderMessages();
+        if (!temporary && !regenerate && !selectedEdit) clearDraft(oldDraft);
+        editing = null; $('chatPrompt').value = '';
+        files = []; github = ''; showAttachments(); sizePrompt(); renderMessages();
       } else if (event.type === 'text.delta' && reply && typeof event.delta === 'string') {
         reply.content += event.delta;
         const row = $('messages').lastElementChild;
-        if (row?.dataset.message === reply.id) row.querySelector('.message-body').textContent = reply.content;
+        if (row?.dataset.message === reply.id && !markdownTimer) markdownTimer = setTimeout(() => {
+          markdownTimer = null;
+          const body = row.querySelector('.message-body');
+          if (body.classList.contains('plain')) body.textContent = reply.content;
+          body.dataset.format = reply.content;
+          formatMessage(body, reply.content);
+        }, 110);
         const threadView = $('chatThread');
         if (threadView.scrollHeight - threadView.scrollTop - threadView.clientHeight < 250) threadView.scrollTop = threadView.scrollHeight;
+      } else if (event.type === 'reasoning.delta' && reply) {
+        reply.reasoning_summary = (reply.reasoning_summary || '') + event.delta;
+        const summary = $('messages').lastElementChild?.querySelector('.reasoning-summary p');
+        if (summary) summary.textContent = reply.reasoning_summary;
+        else if (!reply.content) renderMessages();
+      } else if (event.type === 'source' && reply) {
+        reply.sources.push(event.source);
+      } else if (event.type === 'attachments' && user) {
+        user.attachments = event.attachments;
+        renderMessages();
+      } else if (event.type.startsWith('tool.')) {
+        const labels = { github: 'GitHub', web: 'Pencarian web' };
+        const phases = { 'tool.started': 'Berjalan', 'tool.completed': 'Selesai', 'tool.failed': 'Gagal' };
+        status('chatStatus', [labels[event.tool], phases[event.type]].filter(Boolean).join(' · '), event.type === 'tool.failed');
+      } else if (event.type === 'response.retrying') {
+        status('chatStatus', 'Model sibuk. Mencoba lagi…');
       } else if (event.status) {
         finalStatus = event.status;
         if (reply && event.usage) reply.usage = event.usage;
@@ -530,14 +840,15 @@ async function respond({ regenerate } = {}) {
       if (reply) reply.status = finalStatus || (controller.signal.aborted ? 'stopped' : reply.content ? 'partial' : 'failed');
       if (!started && !regenerate) $('chatPrompt').value = prompt;
       running = null;
-      syncRunning(); renderMessages();
+      sizePrompt(); syncRunning(); renderMessages();
       if (!temporary && started) loadHistory();
       $('chatPrompt').focus();
     }
+    clearTimeout(markdownTimer);
   }
 }
 $('chatForm').addEventListener('submit', event => { event.preventDefault(); respond(); });
-$('chatPrompt').addEventListener('input', syncRunning);
+$('chatPrompt').addEventListener('input', () => { sizePrompt(); syncRunning(); queueDraft(); });
 $('chatPrompt').addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
   if ($('sendMessage').disabled || running) return;
@@ -545,12 +856,264 @@ $('chatPrompt').addEventListener('keydown', event => {
   $('chatForm').requestSubmit();
 });
 
+let workspaceRequest, uploadRequest;
+function memoryEnabled() { return preferences.memory_enabled === true; }
+function showAttachments() {
+  const list = $('attachmentList'); list.replaceChildren();
+  for (const file of files) {
+    const entry = document.createElement('span');
+    entry.className = 'attachment-chip';
+    if (file.format?.startsWith('image/') && chatPageId.test(file.id)) {
+      const image = document.createElement('img');
+      image.src = '/api/chat/workspace/' + file.id + '/download?inline=1';
+      image.alt = file.name; entry.append(image);
+    }
+    const remove = document.createElement('button');
+    remove.type = 'button'; remove.className = 'quiet'; remove.textContent = file.name + ' ×';
+    remove.setAttribute('aria-label', 'Lepas ' + file.name);
+    remove.onclick = () => { files = files.filter(value => value.id !== file.id); showAttachments(); };
+    entry.append(remove); list.append(entry);
+  }
+  if (github) {
+    const remove = document.createElement('button');
+    remove.type = 'button'; remove.className = 'quiet'; remove.textContent = 'GitHub · ' + github + ' ×';
+    remove.onclick = () => { github = ''; showAttachments(); };
+    list.append(remove);
+  }
+  if (uploadRequest) {
+    const cancel = document.createElement('button');
+    cancel.type = 'button'; cancel.textContent = 'Batalkan unggah';
+    cancel.onclick = () => uploadRequest?.abort(); list.append(cancel);
+  }
+  list.hidden = !list.children.length;
+}
+function attach(file) {
+  if (temporary || files.some(value => value.id === file.id)) return;
+  if (files.length >= 4) { status('chatStatus', 'Maksimal empat lampiran per pesan.', true); return; }
+  files.push(file); showAttachments();
+}
+async function addFiles(values) {
+  if (temporary || running || uploadRequest) return;
+  const selected = Array.from(values).slice(0, 4 - files.length);
+  if (!selected.length) return;
+  const version = workspaceVersion;
+  const controller = new AbortController();
+  uploadRequest = controller; showAttachments();
+  syncRunning();
+  try {
+    const { uploadFile } = await (workspaceModule ??= import('./chat-workspace.mjs'));
+    for (const file of selected) {
+      const progress = value => status('chatStatus', 'Mengunggah ' + file.name + ' · ' + Math.round(value * 100) + '%');
+      progress(0);
+      const uploaded = await uploadFile(file, { parentId: thread?.collection_id || activeCollection?.id,
+        signal: controller.signal, onProgress: progress });
+      if (workspaceVersion !== version) break;
+      attach(uploaded);
+    }
+    if (workspaceVersion === version) status('chatStatus');
+  } catch (error) {
+    if (workspaceVersion === version) status('chatStatus', error.message, error.name !== 'AbortError');
+  } finally {
+    if (uploadRequest === controller) uploadRequest = null;
+    showAttachments(); syncRunning();
+  }
+}
+async function openWorkspace(kind, initial) {
+  $('toolsMenu').open = false;
+  if ($('preferencesDialog').open) $('preferencesDialog').close();
+  const dialog = $('workspaceDialog');
+  const panel = kind === 'artifact' && !compact.matches;
+  workspaceRequest?.abort();
+  if (dialog.open && dialog.dataset.kind !== kind) dialog.close();
+  const controller = new AbortController();
+  workspaceRequest = controller;
+  const version = sessionVersion;
+  status('workspaceStatus', 'Memuat…');
+  $('workspaceBody').replaceChildren();
+  $('workspaceTitle').textContent = 'Workspace';
+  dialog.dataset.kind = kind;
+  if (!dialog.open) {
+    if (panel) dialog.show(); else dialog.showModal();
+  }
+  try {
+    const { workspaceView } = await (workspaceModule ??= import('./chat-workspace.mjs'));
+    if (controller.signal.aborted || version !== sessionVersion) return;
+    status('workspaceStatus');
+    await workspaceView({ api, signal: controller.signal, models, temporary, github, prompt: $('chatPrompt').value,
+      collection: activeCollection || (thread?.collection_id ? { id: thread.collection_id } : null), attach,
+      memory: memoryEnabled(), setMemory: async enabled => {
+        const { preferences: saved } = await api('/preferences', { method: 'PATCH', body: {
+          customInstruction: preferences.custom_instruction || '', defaultModel: preferences.default_model || null, memoryEnabled: enabled,
+        } });
+        preferences = saved;
+      },
+      insert(value) { $('chatPrompt').value = value; sizePrompt(); syncRunning(); queueDraft(); },
+      openCollection: chooseCollection, move: id => changeThread({ collectionId: id }),
+      setGitHub(value) { github = value; showAttachments(); },
+      notice: (message, error) => status('workspaceStatus', message, error),
+    }, kind, initial);
+  } catch (error) { if (!controller.signal.aborted) status('workspaceStatus', error.message, true); }
+}
+$('workspaceDialog').addEventListener('close', () => {
+  if ($('workspaceDialog').open) return;
+  workspaceRequest?.abort();
+  if (signedIn) (historyOpen && compact.matches ? $('newThread') : $('chatPrompt')).focus();
+});
+for (const button of document.querySelectorAll('[data-workspace]')) button.onclick = () => openWorkspace(button.dataset.workspace);
+$('moveThread').onclick = () => openWorkspace('move');
+$('attachFiles').onclick = () => $('chatFiles').click();
+$('chatFiles').onchange = () => { addFiles($('chatFiles').files); $('chatFiles').value = ''; };
+$('chatForm').addEventListener('dragover', event => {
+  if (temporary || !event.dataTransfer.types.includes('Files')) return;
+  event.preventDefault(); $('chatForm').dataset.drag = 'true';
+});
+$('chatForm').addEventListener('dragleave', event => {
+  if (!$('chatForm').contains(event.relatedTarget)) delete $('chatForm').dataset.drag;
+});
+$('chatForm').addEventListener('drop', event => {
+  if (!event.dataTransfer.files.length) return;
+  event.preventDefault(); delete $('chatForm').dataset.drag; addFiles(event.dataTransfer.files);
+});
+$('chatPrompt').addEventListener('paste', event => {
+  if (temporary) return;
+  const images = [...event.clipboardData.files].filter(file => file.type.startsWith('image/'));
+  if (images.length) { event.preventDefault(); addFiles(images); }
+});
+for (const button of document.querySelectorAll('[data-tool]')) button.onclick = () => {
+  toolMode = toolMode === button.dataset.tool ? '' : button.dataset.tool;
+  for (const entry of document.querySelectorAll('[data-tool]')) entry.setAttribute('aria-pressed', String(toolMode === entry.dataset.tool));
+  $('toolsMenu').querySelector('summary').textContent = toolMode === 'research' ? 'Riset' : toolMode === 'web' ? 'Cari di web' : 'Alat';
+  $('toolsMenu').open = false;
+};
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (SpeechRecognition) {
+  $('voiceInput').hidden = false;
+  let recognition;
+  cancelDictation = () => recognition?.abort();
+  $('voiceInput').onclick = () => {
+    if (recognition) { recognition.stop(); return; }
+    const voice = new SpeechRecognition();
+    recognition = voice; voice.lang = document.documentElement.lang || 'id';
+    voice.onresult = event => {
+      $('chatPrompt').value += ($('chatPrompt').value ? ' ' : '') + event.results[0][0].transcript;
+      sizePrompt(); syncRunning(); queueDraft();
+    };
+    voice.onerror = () => status('chatStatus', 'Mikrofon atau layanan transkripsi tidak tersedia.', true);
+    voice.onend = () => { recognition = null; $('voiceInput').setAttribute('aria-pressed', 'false'); };
+    try { voice.start(); $('voiceInput').setAttribute('aria-pressed', 'true'); }
+    catch { recognition = null; status('chatStatus', 'Transkripsi belum dapat dimulai.', true); }
+  };
+}
+
 $('openPreferences').addEventListener('click', () => {
   $('instructions').value = preferences.custom_instruction || '';
   $('defaultModel').value = preferences.default_model || '';
   status('preferencesStatus');
   $('preferencesDialog').showModal();
+  openSettings('provider');
 });
+$('toolbarSettings').onclick = () => $('openPreferences').click();
+$('providerConnect').onclick = () => { $('preferencesDialog').close(); startCodexLogin(); };
+let healthTimer, settingsVersion = 0;
+function openSettings(pane) {
+  const version = ++settingsVersion;
+  for (const button of document.querySelectorAll('[data-settings]')) {
+    button.setAttribute('aria-current', String(button.dataset.settings === pane));
+  }
+  for (const panel of document.querySelectorAll('[data-panel]')) panel.hidden = panel.dataset.panel !== pane;
+  clearInterval(healthTimer);
+  if (pane === 'provider') {
+    inspectProvider(false, version);
+    healthTimer = setInterval(() => { if (!document.hidden) inspectProvider(true, version); }, 60_000);
+  }
+  if (pane === 'usage') loadUsage(version);
+}
+for (const button of document.querySelectorAll('[data-settings]')) button.onclick = () => openSettings(button.dataset.settings);
+$('preferencesDialog').addEventListener('close', () => { settingsVersion++; clearInterval(healthTimer); });
+$('refreshProvider').onclick = () => inspectProvider(true, settingsVersion);
+
+async function inspectProvider(refresh, version) {
+  if (!$('preferencesDialog').open || $('providerSettings').hidden || $('refreshProvider').disabled) return;
+  const session = sessionVersion;
+  $('refreshProvider').disabled = true;
+  const shown = () => $('preferencesDialog').open && version === settingsVersion && session === sessionVersion;
+  const quotaList = $('providerQuota');
+  try {
+    if (refresh) await refreshCodex(session);
+    if (!shown()) return;
+    const account = $('providerAccount');
+    account.replaceChildren();
+    const date = connection?.account?.lastRefreshAt && new Date(connection.account.lastRefreshAt);
+    for (const [name, value] of [
+      ['Akun', connection?.account?.label || (connection?.connected ? 'Terhubung' : 'Belum terhubung')],
+      ['Paket', connection?.account?.planType || '—'],
+      ['Koneksi', models.length ? 'Katalog tersedia' : connection?.connected ? 'Perlu diperiksa' : 'Belum terhubung'],
+      ['Token terakhir diperbarui', date ? date.toLocaleString() : '—'],
+    ]) {
+      const term = document.createElement('dt'); term.textContent = name;
+      const data = document.createElement('dd'); data.textContent = value; account.append(term, data);
+    }
+    quotaList.textContent = connection?.connected ? 'Memuat kuota…' : 'Hubungkan akun untuk membaca kuota.';
+    if (!connection?.connected) return;
+    const { quota } = await api('/codex/quota');
+    if (!shown()) return;
+    quotaList.replaceChildren();
+    if (!quota?.length) { quotaList.textContent = 'Provider tidak mengirim informasi kuota.'; return; }
+    for (const limit of quota) {
+      const item = document.createElement('div');
+      const label = document.createElement('p'); label.textContent = limit.name + ' · ' + limit.used + '% terpakai';
+      const meter = document.createElement('meter'); meter.min = 0; meter.max = 100; meter.value = limit.used;
+      meter.setAttribute('aria-label', label.textContent);
+      item.append(label, meter);
+      if (limit.resetAt) {
+        const reset = document.createElement('small'); reset.textContent = 'Reset ' + new Date(limit.resetAt).toLocaleString();
+        item.append(reset);
+      }
+      quotaList.append(item);
+    }
+  } catch (error) { if (shown()) quotaList.textContent = error.message; }
+  finally { $('refreshProvider').disabled = false; }
+}
+
+async function loadUsage(version) {
+  const host = $('providerUsage'); host.textContent = 'Memuat penggunaan…';
+  try {
+    const { events } = await api('/usage');
+    if (version !== settingsVersion) return;
+    host.replaceChildren();
+    const totals = events.reduce((sum, row) => sum + (row.usage?.totalTokens || 0), 0);
+    const successes = events.filter(row => row.status === 'completed').length;
+    const summary = document.createElement('p');
+    summary.textContent = events.length ? events.length + ' permintaan · ' + totals.toLocaleString() + ' token · ' + successes + ' selesai' : 'Belum ada statistik yang tersimpan.';
+    host.append(summary);
+    if (!events.length) return;
+    const byModel = new Map();
+    for (const row of events) byModel.set(row.model, (byModel.get(row.model) || 0) + (row.usage?.totalTokens || 0));
+    const chart = document.createElement('div'); chart.className = 'quota-windows';
+    const max = Math.max(...byModel.values(), 1);
+    for (const [model, value] of [...byModel].sort((a, b) => b[1] - a[1])) {
+      const group = document.createElement('div'), meter = document.createElement('meter');
+      group.textContent = model + ' · ' + value.toLocaleString() + ' token';
+      meter.max = max; meter.value = value; meter.setAttribute('aria-label', group.textContent); group.append(meter);
+      chart.append(group);
+    }
+    const wrapper = document.createElement('div'); wrapper.className = 'usage-events';
+    const table = document.createElement('table');
+    const header = table.createTHead().insertRow();
+    for (const value of ['Model', 'Status', 'Token', 'Token pertama', 'Total', 'Percobaan ulang']) {
+      const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = value; header.append(cell);
+    }
+    const body = table.createTBody();
+    for (const entry of events) {
+      const row = body.insertRow();
+      row.title = new Date(entry.created_at).toLocaleString();
+      for (const value of [entry.model, (statuses[entry.status] || 'Selesai') + (entry.error_code ? ' · ' + entry.error_code : ''),
+        entry.usage?.totalTokens ?? '—', entry.first_token_ms == null ? '—' : entry.first_token_ms + ' ms',
+        entry.duration_ms + ' ms', entry.retries ?? 0]) row.insertCell().textContent = value;
+    }
+    wrapper.append(table); host.append(chart, wrapper);
+  } catch (error) { if (version === settingsVersion) host.textContent = error.message; }
+}
 $('preferencesForm').addEventListener('submit', async event => {
   event.preventDefault();
   try {
@@ -583,6 +1146,9 @@ async function refreshCodex(session) {
   }
   if (session !== sessionVersion) return;
   setCodexState(state, available);
+  if (available.length) api('/workspace?kind=favorite').then(result => {
+    if (session === sessionVersion) favorites = result.items;
+  }).catch(() => {});
   if (modelError) status('chatStatus', modelError, true);
 }
 
@@ -669,6 +1235,7 @@ async function loadDiagnostics(probe) {
   }
 }
 $('openCodexDiagnostics').addEventListener('click', () => {
+  if ($('preferencesDialog').open) $('preferencesDialog').close();
   $('codexDiagnostics').showModal();
   loadDiagnostics(false);
 });
@@ -688,6 +1255,7 @@ $('codexForm').addEventListener('submit', async event => {
     if (session !== sessionVersion) return;
     $('codexDialog').close();
     await refreshCodex(session);
+    if ($('preferencesDialog').open) inspectProvider(false, settingsVersion);
     if (session === sessionVersion && models.length) $('chatPrompt').focus();
   } catch (error) {
     if (session === sessionVersion) {
@@ -719,7 +1287,7 @@ async function unlock() {
   signedIn = true;
   const session = ++sessionVersion, version = ++workspaceVersion;
   $('chatGate').hidden = true; $('chatWorkspace').hidden = false;
-  setHistory(!compact.matches);
+  setHistory(restoreSidebar());
   $('chatPrompt').value = '';
   syncRunning();
   renderThread();
@@ -732,10 +1300,13 @@ async function unlock() {
   } catch (error) { if (signedIn && session === sessionVersion) status('chatStatus', error.message, true); }
   const rows = await history;
   if (session !== sessionVersion || version !== workspaceVersion) return;
+  const linked = new URLSearchParams(location.search).get('chat');
   const current = (() => { try { return sessionStorage.getItem('solver-chat-thread'); } catch { return null; } })();
   const recent = rows?.filter(row => !row.archived_at && row.active_leaf_id)
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
-  if (current || recent) openThread(current || recent.id);
+  if (chatPageId.test(linked || '')) openThread(linked);
+  else if (current || recent) openThread(current || recent.id);
+  else restoreDraft(version);
 }
 
 $('loginForm').addEventListener('submit', async event => {
@@ -752,9 +1323,11 @@ $('loginForm').addEventListener('submit', async event => {
 });
 $('logout').addEventListener('click', async () => {
   try {
+    await flushDrafts(false);
     await api('/logout', { method: 'POST' });
     try { sessionStorage.removeItem('solver-chat-thread'); } catch { /* Nothing persistent to clear. */ }
     lock();
+    showPermalink();
     $('chatPassword').focus();
   } catch (error) { if (signedIn) status('chatStatus', error.message, true); }
 });
@@ -766,7 +1339,16 @@ async function verifySession() {
     status('loginStatus', error.status === 401 ? '' : error.message, error.status !== 503);
   }
 }
+function flushDrafts(keepalive) {
+  const saves = [];
+  for (const [key, draft] of draftEdits) {
+    clearTimeout(draft.timer); saves.push(saveDraft(key, draft.content, keepalive));
+  }
+  draftEdits.clear();
+  return Promise.allSettled(saves);
+}
 window.addEventListener('pagehide', () => {
+  if (signedIn) flushDrafts(true);
   if (signedIn && thread && !temporary) {
     try { sessionStorage.setItem('solver-chat-thread', thread.id); } catch { /* Reopen from history if storage is blocked. */ }
   }

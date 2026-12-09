@@ -60,3 +60,12 @@ export function renderMarkdown(element, source) {
   }
   element.replaceChildren(fragment);
 }
+
+export function previewArtifact(source) {
+  const fragment = DOMPurify.sanitize(source, {
+    USE_PROFILES: { html: true, svg: true, svgFilters: true },
+    FORBID_TAGS: ['a', 'script', 'iframe', 'object', 'embed', 'form', 'base', 'meta', 'link', 'image', 'use'],
+    FORBID_ATTR: ['href', 'xlink:href', 'action', 'formaction', 'srcset'],
+  });
+  return '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:;">' + fragment;
+}
