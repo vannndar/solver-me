@@ -757,7 +757,7 @@ async function respond({ regenerate } = {}) {
   try {
     if (!temporary && !thread) {
       const { thread: created } = await api('/threads', { method: 'POST', signal: controller.signal,
-        ...(activeCollection && { body: { collectionId: activeCollection.id } }) });
+        body: activeCollection ? { collectionId: activeCollection.id } : {} });
       if (running !== current || version !== workspaceVersion) return;
       thread = created;
       showPermalink(thread.id);

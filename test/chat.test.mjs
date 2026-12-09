@@ -64,6 +64,30 @@ function harness({ provider, changes, onDatabase, authUser = owner } = {}) {
   return { handler, login, calls };
 }
 
+test('creating a chat accepts an empty request stream and rejects malformed JSON', async () => {
+  const thread = { id: requestId, title: 'Chat baru' };
+  const h = harness({ onDatabase(url, init) {
+    assert.equal(url.pathname, '/rest/v1/chat_threads');
+    assert.equal(init.method, 'POST');
+    assert.deepEqual(JSON.parse(init.body), { user_id: owner });
+    return Response.json([thread], { status: 201 });
+  } });
+  await h.login();
+  const options = { method: 'POST', headers: { origin, cookie: '__Host-solver-session=' + token } };
+  const empty = new ReadableStream({ start(controller) { controller.close(); } });
+  for (const body of [undefined, empty, '{}']) {
+    const response = await h.handler(new Request(origin + '/api/chat/threads', { ...options, body, duplex: 'half' }));
+    assert.equal(response.status, 201);
+    assert.deepEqual(await response.json(), { thread });
+  }
+  for (const body of [' ', '{', '[]']) {
+    const response = await h.handler(new Request(origin + '/api/chat/threads', { ...options, body }));
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.message, 'Format data tidak valid.');
+  }
+  assert.equal(h.calls.filter(path => path === '/rest/v1/chat_threads').length, 3);
+});
+
 test('all private chat surfaces deny anonymous and authenticated non-owner requests before data or inference', async () => {
   const h = harness({ provider: { models: () => assert.fail('must not discover models'), stream: () => assert.fail('must not infer') } });
   const routes = [['/session'], ['/threads'], ['/threads/' + owner + '/messages'], ['/preferences'], ['/models'], ['/codex/status'],
