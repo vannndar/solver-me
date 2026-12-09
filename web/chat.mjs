@@ -205,11 +205,19 @@ async function formatMessage(container, content) {
     renderMarkdown(container, content);
     container.classList.remove('plain');
     for (const code of container.querySelectorAll('pre code')) {
+      const pre = code.parentElement;
+      const panel = document.createElement('div');
+      panel.className = 'code-panel';
+      const header = document.createElement('header');
+      const language = document.createElement('small');
+      language.textContent = [...code.classList].find(name => name.startsWith('language-'))?.slice(9) || 'Kode';
       const copy = document.createElement('button');
       copy.type = 'button'; copy.className = 'quiet'; copy.textContent = 'Salin kode';
       const value = code.textContent;
       copy.addEventListener('click', () => copyText(value));
-      code.parentElement.before(copy);
+      header.append(language, copy);
+      pre.replaceWith(panel);
+      panel.append(header, pre);
     }
   } catch { /* Plain text remains usable. */ }
 }
@@ -257,6 +265,7 @@ function renderMessages() {
   }
   const fragment = document.createDocumentFragment();
   const conversation = activeMessages();
+  const latestChild = new Map(messages.map(message => [message.parent_id, message]));
   $('chatEmpty').hidden = Boolean(conversation.length);
   $('chatContent').dataset.empty = String(!conversation.length);
   for (const value of conversation) {
@@ -346,15 +355,16 @@ function renderMessages() {
       }
       if (!temporary) button('Buka di Artefak', 'artifact', () => openWorkspace('artifact', value.content));
     }
-    if (!temporary && value.role === 'assistant' && !running) {
-      const versions = messages.filter(candidate => candidate.role === 'assistant' && candidate.parent_id === value.parent_id);
+    if (!temporary && !running) {
+      const versions = messages.filter(candidate => candidate.role === value.role && candidate.parent_id === value.parent_id);
       const index = versions.findIndex(candidate => candidate.id === value.id);
       if (versions.length > 1) {
-        if (index > 0) button('Versi sebelumnya', 'left', () => changeThread({ leafId: versions[index - 1].id }));
+        const select = candidate => changeThread({ leafId: candidate.role === 'assistant' ? candidate.id : latestChild.get(candidate.id)?.id });
+        if (index > 0) button('Versi sebelumnya', 'left', () => select(versions[index - 1]));
         const counter = document.createElement('small');
         counter.textContent = (index + 1) + ' / ' + versions.length;
         actions.append(counter);
-        if (index < versions.length - 1) button('Versi berikutnya', 'right', () => changeThread({ leafId: versions[index + 1].id }));
+        if (index < versions.length - 1) button('Versi berikutnya', 'right', () => select(versions[index + 1]));
       }
     }
     row.append(actions);
@@ -364,10 +374,12 @@ function renderMessages() {
 }
 
 function fillModels() {
+  const previous = $('chatModel').value;
   const choices = models.map(model => new Option(model.label || model.id, model.id));
   $('chatModel').replaceChildren(...choices);
   $('defaultModel').replaceChildren(new Option('Bawaan', ''), ...models.map(model => new Option(model.label || model.id, model.id)));
-  if (models.some(model => model.id === preferences.default_model)) $('chatModel').value = preferences.default_model;
+  const selected = models.some(model => model.id === previous) ? previous : preferences.default_model;
+  if (models.some(model => model.id === selected)) $('chatModel').value = selected;
   $('defaultModel').value = preferences.default_model ?? '';
 }
 $('chatModel').addEventListener('change', () => {
@@ -587,7 +599,7 @@ function clearDraft(key) {
   saveDraft(key, '');
 }
 
-async function openThread(id) {
+async function openThread(id, focus = true) {
   resetSelection();
   const version = workspaceVersion;
   try {
@@ -598,7 +610,7 @@ async function openThread(id) {
     messagePage = 0; olderMessages = Boolean(data.more);
     if (compact.matches) closeHistory(false);
     renderThread(); historyItems([], true);
-    $('chatThread').focus();
+    if (focus) $('threadTitle').focus({ preventScroll: true });
     $('chatThread').scrollTop = $('chatThread').scrollHeight;
     restoreDraft(version);
   } catch (error) { if (signedIn && version === workspaceVersion) status('chatStatus', error.message, true); }
@@ -754,7 +766,7 @@ async function respond({ regenerate } = {}) {
     const body = { requestId, modelId: $('chatModel').value, temporary, reasoning: $('chatReasoning').value || undefined,
       content: regenerate ? undefined : prompt, threadId: temporary ? undefined : thread.id,
       parentId: temporary ? undefined : selectedEdit ? selectedEdit.parent_id : activeLeaf || null, context,
-      ...(!temporary && { attachmentIds: files.map(file => file.id), collectionId: thread?.collection_id || activeCollection?.id,
+      ...(!temporary && { attachmentIds: files.map(file => file.id), collectionId: thread?.collection_id,
         memory: memoryEnabled() }), ...(toolMode && { tool: toolMode }), ...(github && { github }) };
     const response = await fetch('/api/chat' + path, {
       method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', cache: 'no-store',
@@ -1304,8 +1316,8 @@ async function unlock() {
   const current = (() => { try { return sessionStorage.getItem('solver-chat-thread'); } catch { return null; } })();
   const recent = rows?.filter(row => !row.archived_at && row.active_leaf_id)
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
-  if (chatPageId.test(linked || '')) openThread(linked);
-  else if (current || recent) openThread(current || recent.id);
+  if (chatPageId.test(linked || '')) openThread(linked, false);
+  else if (current || recent) openThread(current || recent.id, false);
   else restoreDraft(version);
 }
 

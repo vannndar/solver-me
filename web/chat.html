@@ -52,7 +52,7 @@
       <div id="chatContent">
         <header class="chat-toolbar">
           <button id="historyToggle" class="quiet icon-button" type="button" aria-controls="chatHistory" aria-expanded="true" aria-label="Riwayat percakapan" title="Riwayat percakapan"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14"/></svg></button>
-          <div class="chat-title"><h1 id="threadTitle">Chat AI</h1></div>
+          <div class="chat-title"><h1 id="threadTitle" tabindex="-1">Chat AI</h1></div>
           <div class="toolbar-actions">
             <button id="temporary" class="quiet" type="button" aria-pressed="false" hidden>Sementara</button>
             <button id="toolbarSettings" class="quiet icon-button" type="button" aria-label="Pengaturan chat" title="Pengaturan chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6m8 4v6"/></svg></button>
@@ -101,8 +101,8 @@
               </div></details>
               <button id="voiceInput" class="quiet icon-button" type="button" aria-label="Dikte pesan" title="Dikte pesan" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4"/></svg></button>
               <span class="composer-spacer"></span>
-              <label id="modelField" hidden><span class="chat-sr-only">Model</span><select id="chatModel" hidden></select><button id="modelPicker" class="quiet picker-button" type="button" aria-haspopup="dialog"></button></label>
-              <label id="reasonField" hidden><span class="chat-sr-only">Tingkat penalaran</span><select id="chatReasoning" hidden></select><button id="reasoningPicker" class="quiet picker-button" type="button" aria-haspopup="dialog"></button></label>
+              <div id="modelField" class="picker-field" hidden><select id="chatModel" hidden></select><button id="modelPicker" class="quiet picker-button" type="button" aria-haspopup="dialog"></button></div>
+              <div id="reasonField" class="picker-field" hidden><select id="chatReasoning" hidden></select><button id="reasoningPicker" class="quiet picker-button" type="button" aria-haspopup="dialog"></button></div>
               <button id="sendMessage" class="primary icon-button" type="submit" aria-label="Kirim pesan" title="Kirim pesan" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
               <button id="stopMessage" class="quiet icon-button" type="button" aria-label="Hentikan respons" title="Hentikan respons" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1"/></svg></button>
             </div>
