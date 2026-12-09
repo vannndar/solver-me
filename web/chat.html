@@ -82,10 +82,12 @@
           <div id="messages" aria-live="off"></div>
         </div>
         <div class="chat-bottom">
+          <button id="chatToBottom" class="quiet icon-button" type="button" aria-label="Ke pesan terakhir" title="Ke pesan terakhir" hidden>↓</button>
           <button id="connectCodex" class="primary" type="button" hidden>Hubungkan Codex</button>
           <p id="chatStatus" role="status" class="status" hidden></p>
           <form id="chatForm">
             <label for="chatPrompt" class="chat-sr-only">Pesan</label>
+            <button id="cancelEdit" class="quiet" type="button" hidden>Batal edit</button>
             <div id="attachmentList" class="attachment-list" hidden></div>
             <textarea id="chatPrompt" rows="2" enterkeyhint="send" placeholder="Tulis pesan…" required disabled></textarea>
             <div class="composer-actions">
@@ -173,6 +175,14 @@
         <label for="instructions">Instruksi khusus</label>
         <textarea id="instructions" rows="5" maxlength="8192"></textarea>
         <label id="defaultModelField" hidden>Model awal <select id="defaultModel"></select></label>
+        <label>Detail jawaban <select id="responseDetail">
+          <option value="concise">Ringkas</option><option value="balanced">Seimbang</option>
+          <option value="detailed">Mendetail</option><option value="comprehensive">Menyeluruh</option>
+        </select></label>
+        <label>Pencarian web <select id="webMode">
+          <option value="auto">Otomatis</option><option value="always">Selalu cari</option><option value="disabled">Nonaktif</option>
+        </select></label>
+        <label>Zona waktu <input id="timeZone" maxlength="80" placeholder="Ikuti perangkat" spellcheck="false"></label>
         <button class="primary wide" type="submit">Simpan</button>
       </form>
       <div class="settings-actions">
@@ -181,10 +191,24 @@
       </div>
       </section>
       <section data-panel="usage" hidden><h3>7 hari terakhir</h3><div id="providerUsage" aria-live="polite"></div></section>
-      <section data-panel="session" hidden><h3>Perangkat ini</h3><button id="logout" type="button">Keluar dari Chat AI</button></section>
+      <section data-panel="session" hidden>
+        <h3>Perangkat ini</h3><button id="logout" type="button">Keluar dari Chat AI</button>
+        <h3>Riwayat tersimpan</h3>
+        <div class="settings-actions">
+          <button id="archiveAllChats" type="button">Arsipkan semua chat</button>
+          <button id="deleteAllChats" class="danger" type="button">Hapus semua chat</button>
+        </div>
+      </section>
       </div>
       <p id="preferencesStatus" class="status" role="status" hidden></p>
     </dialog>
+    <div id="threadContextMenu" popover class="thread-context-menu" role="group" aria-label="Opsi percakapan">
+      <button type="button" data-thread-action="rename">Ganti judul</button>
+      <button type="button" data-thread-action="pin">Sematkan</button>
+      <button type="button" data-thread-action="copy">Salin judul</button>
+      <button type="button" data-thread-action="archive">Arsipkan</button>
+      <button type="button" data-thread-action="delete" class="danger">Hapus percakapan</button>
+    </div>
     <dialog id="renameDialog" aria-labelledby="renameTitle">
       <form method="dialog" class="dialog-heading"><h2 id="renameTitle">Ganti judul</h2><button>Batal</button></form>
       <form id="renameForm"><label for="newTitle">Judul percakapan</label><input id="newTitle" maxlength="120" required><button class="primary wide" type="submit">Simpan</button></form>

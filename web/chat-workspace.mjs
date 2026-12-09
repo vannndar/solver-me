@@ -1,4 +1,5 @@
 import { readSseData } from './stream.mjs';
+import { uploadBytes } from './chat-limits.mjs';
 
 const titles = {
   project: 'Proyek dan folder', file: 'Pustaka file', artifact: 'Artefak', prompt: 'Prompt tersimpan',
@@ -38,7 +39,7 @@ function download(text, name) {
 
 export async function uploadFile(file, { parentId, signal, onProgress } = {}) {
   const type = types[file.name.split('.').pop()?.toLowerCase()];
-  if (!type || !file.size || file.size > 2_500_000) throw new Error('Gunakan gambar, PDF, DOCX, atau teks maksimal 2,5 MB.');
+  if (!type || !file.size || file.size > uploadBytes) throw new Error('Gunakan gambar, PDF, DOCX, atau teks maksimal 3 MB.');
   const buffer = await file.arrayBuffer();
   signal?.throwIfAborted();
   const bytes = new Uint8Array(buffer);

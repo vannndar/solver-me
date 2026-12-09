@@ -6,6 +6,43 @@ import { completedContext, contextBudget, streamReply } from '../lib/chat-stream
 import { CodexOAuthError } from '../lib/codex/errors.mjs';
 import { buildCodexPayload } from '../lib/codex/request.mjs';
 import { readSseData } from '../web/stream.mjs';
+import { systemContext } from '../lib/chat-system-context.mjs';
+import { selectTools } from '../lib/chat-tool-selector.mjs';
+import { normalizeResponsesStream } from '../lib/codex/stream.mjs';
+
+test('server time follows the preferred local date across midnight', () => {
+  const now = new Date('2026-12-08T17:30:00Z');
+  assert.match(systemContext({ now, deviceTimeZone: 'Asia/Jakarta' }), /2026-12-09 \(Asia\/Jakarta\)/);
+  assert.match(systemContext({ now, preferences: { time_zone: 'UTC' }, deviceTimeZone: 'Asia/Jakarta' }), /2026-12-08 \(UTC\)/);
+  assert.match(systemContext({ now, deviceTimeZone: 'Fake/Zone' }), /2026-12-08 \(UTC\)/);
+});
+
+test('automatic tools handle a fresh follow-up, respect web preferences, and use the read-only GitHub path', () => {
+  const single = content => [{ role: 'user', content }];
+  const history = [...single('Data karhutla hari ini'), { role: 'assistant', content: 'Di wilayah mana?' }, ...single('Indonesia')];
+  assert.equal(selectTools({ messages: history }).webSearch, 'required');
+  assert.equal(selectTools({ messages: single('Apa itu karhutla?') }).webSearch, 'auto');
+  assert.equal(selectTools({ messages: single('Tanggal berapa hari ini?') }).webSearch, undefined);
+  assert.equal(selectTools({ messages: history, mode: 'disabled' }).webSearch, undefined);
+  assert.equal(selectTools({ messages: single('Apa itu karhutla?'), mode: 'always' }).webSearch, 'required');
+  assert.deepEqual(selectTools({ messages: single('Review https://github.com/owner/repo/blob/main/src/file.js') }),
+    { webSearch: undefined, github: 'owner/repo:src/file.js@main' });
+  assert.equal(buildCodexPayload({ model: 'fixture', messages: single('Halo'), webSearch: 'auto' }, false).tool_choice, 'auto');
+});
+
+test('the final provider event reconciles text and distinguishes completion from incomplete output', async () => {
+  const data = events => new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('')).body;
+  const reply = await Array.fromAsync(normalizeResponsesStream(data([
+    { type: 'response.output_text.delta', delta: 'Partial.' },
+    { type: 'response.completed', response: { status: 'completed', output_text: 'Corrected answer.', model: 'fixture-v2', reasoning: { effort: 'high' } } },
+  ]), 200));
+  assert.deepEqual(reply[1], { type: 'text.replace', text: 'Corrected answer.' });
+  assert.deepEqual(reply[2], { type: 'response.completed', metadata: { providerModel: 'fixture-v2', providerReasoning: 'high' } });
+  const incomplete = await Array.fromAsync(normalizeResponsesStream(data([
+    { type: 'response.done', response: { status: 'incomplete', output_text: 'Partial.', incomplete_details: { reason: 'max_output_tokens' } } },
+  ]), 200));
+  assert.deepEqual(incomplete, [{ type: 'text.delta', delta: 'Partial.' }, { type: 'response.incomplete', reason: 'max_output_tokens' }]);
+});
 
 test('workspace extracts supported document text and rejects invalid binaries', async () => {
   const archive = zipSync({ 'word/document.xml': strToU8('<w:p><w:t>Contoh &amp; catatan</w:t></w:p>') });

@@ -63,6 +63,11 @@ body.chat-page {
 #chatHistory button[data-thread] { text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-inline: 9px; }
 #chatHistory button[aria-current] { color: var(--text); }
 .history-row .row-menu { font-size: 19px; width: 40px; min-width: 40px; padding: 0; }
+.thread-context-menu { position: fixed; inset: auto; margin: 0; min-width: min(190px, 90vw); padding: 5px;
+  border: 1px solid var(--border); border-radius: 10px; color: var(--text); background: var(--surface); box-shadow: 0 8px 24px #0003; }
+.thread-context-menu:popover-open { display: grid; }
+.thread-context-menu button { text-align: start; border-color: transparent; }
+.thread-context-menu button:focus-visible { outline-offset: -2px; }
 .workspace-footer { border-top: 1px solid var(--border); padding-top: 6px; margin-top: 8px; }
 .workspace-profile { display: flex; align-items: center; width: 100%; gap: 12px; text-align: start; }
 .profile-mark { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--control-border); border-radius: 10px; color: var(--text); background: var(--raised); }
@@ -122,7 +127,13 @@ body.chat-page {
 .source-links a, .attachment-list a { max-width: 100%; padding: 5px 8px; color: var(--muted); font-size: 13px; background: var(--surface); border-radius: 6px; }
 .attachment-list img { width: 42px; height: 42px; object-fit: cover; border-radius: 5px; }
 
-.chat-bottom { width: min(100% - 32px, var(--chat-width)); margin: 0 auto max(12px, env(safe-area-inset-bottom)); }
+.chat-bottom { position: relative; width: min(100% - 32px, var(--chat-width)); margin: 0 auto max(12px, env(safe-area-inset-bottom)); }
+#chatToBottom { position: absolute; z-index: 1; bottom: calc(100% + 8px); left: 50%; translate: -50% 0;
+  border: 1px solid var(--border); border-radius: 50%; color: var(--text); background: var(--surface); }
+.response-details { margin-block: 8px; color: var(--muted); font-size: .85rem; }
+.response-details dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; margin: 8px 0; }
+.response-details dd { margin: 0; overflow-wrap: anywhere; }
+#cancelEdit { margin-inline: 8px; }
 .chat-bottom .status { margin: 5px 0; }
 #connectCodex { margin-bottom: 8px; }
 #chatForm { border: 1px solid var(--border); border-radius: 23px; padding: 8px; background: var(--composer); }

@@ -66,7 +66,7 @@ Buat secret pairing dengan perintah berikut dan simpan hasilnya di secret manage
 
 ### Workspace Chat AI
 
-- Terapkan migrasi `202612090002_chat_workspace.sql` untuk pencarian isi pesan, draf, proyek, folder, pustaka file, artefak, prompt, favorit, memori, dan statistik permintaan. Pustaka memakai bucket privat `chat-attachments`. Unggahan per file maksimal 2,5 MB, dengan ekstraksi teks dari PDF hingga 100 halaman, DOCX, dan file teks. PDF hasil pindai memerlukan teks yang sudah diekstrak.
+- Terapkan migrasi `202612090002_chat_workspace.sql` untuk workspace dan `202612090003_chat_preferences_and_metadata.sql` sebelum merilis preferensi jawaban dan detail respons. Pustaka memakai bucket privat `chat-attachments`. Unggahan per file maksimal 3 MB, dengan ekstraksi teks dari PDF hingga 100 halaman, DOCX, dan file teks. PDF hasil pindai memerlukan teks yang sudah diekstrak.
 - **Pengaturan** menampilkan koneksi, kuota jika provider mengirimnya, serta statistik chat tersimpan selama tujuh hari. Mode sementara dan perbandingan tidak menulis isi chat atau statistik.
 - **Alat** menyediakan pencarian web, riset dengan sumber, dan pembacaan file GitHub. Gunakan referensi `pemilik/repo:jalur/file@ref`. Repositori privat dapat dibaca dengan `CHAT_GITHUB_TOKEN` bertipe fine-grained dan izin **Contents: read**. Simpan token hanya di Vercel.
 - Pembuatan gambar bergantung pada dukungan akun Codex. Dikte dan pembacaan teks memakai kemampuan browser.

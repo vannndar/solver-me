@@ -266,7 +266,8 @@ test('temporary inference streams incrementally without storing messages, even a
   }
   for (let i = 0; i < 10 && aborted === undefined; i++) await new Promise(setImmediate);
   assert.equal(aborted, true);
-  assert.equal(used.instructions, 'Ringkas');
+  assert.match(used.instructions, /Tanggal saat ini \d{4}-\d{2}-\d{2} \(UTC\)/);
+  assert.match(used.instructions, /\n\nRingkas$/);
   assert.deepEqual(used.messages, [{ role: 'user', content: 'Pertanyaan' }]);
   assert(!h.calls.some(path => /chat_(start|save|messages|threads)/.test(path)));
 });
@@ -313,4 +314,64 @@ test('persistent stream records a completed branch and excludes previously stopp
   assert.equal(saved.at(-1).p_status, 'completed');
   assert.equal(saved.at(-1).p_content, 'ab');
   assert.deepEqual(completedContext(previous, other).map(value => value.content), ['Pertama','Lengkap']);
+});
+
+test('saved reasoning reaches the provider, while a continuation keeps the original text and records reported metadata', async () => {
+  const question = { id: '50000000-0000-4000-9000-000000000011', role: 'user', content: 'Laporan hari ini', parent_id: null };
+  const answer = { id: other, role: 'assistant', status: 'partial', parent_id: question.id, content: 'Awal. ' };
+  const saves = [];
+  const h = harness({ provider: {
+    models: () => [{ id: 'fixture-model', reasoning: ['low', 'high'], defaultReasoning: 'low' }],
+    async *stream(input) {
+      assert.equal(input.reasoning, 'high');
+      assert.equal(input.webSearch, 'required');
+      assert.match(input.instructions, /Asia\/Jakarta/);
+      assert.match(input.instructions, /Jelaskan alasan/);
+      assert.equal(input.messages[1].content, answer.content);
+      yield { type: 'text.delta', delta: 'Lanjutan.' };
+      yield { type: 'response.completed', metadata: { providerModel: 'actual-model', providerReasoning: 'high' } };
+    },
+  }, onDatabase: (url, init) => {
+    if (url.pathname.endsWith('chat_preferences')) {
+      return Response.json([{ default_reasoning: { 'fixture-model': 'high' }, response_detail: 'detailed' }]);
+    }
+    if (url.pathname.endsWith('chat_messages')) return Response.json([question, answer]
+      .filter(message => url.searchParams.get('id') === 'eq.' + message.id));
+    if (url.pathname.endsWith('chat_start_response')) {
+      const submitted = JSON.parse(init.body);
+      assert.equal(submitted.p_parent, question.id);
+      assert.equal(submitted.p_options.requestedReasoning, 'high');
+      assert.equal(submitted.p_reuse, true);
+      return Response.json({ answer: { id: requestId, thread_id: owner }, user: question });
+    }
+    if (url.pathname.endsWith('chat_save_response')) {
+      saves.push(JSON.parse(init.body)); return Response.json(true);
+    }
+    return Response.json([]);
+  } });
+  await h.login();
+  const response = await h.handler(makeRequest('/messages/' + other + '/continue', { access: token, method: 'POST', body: {
+    requestId, modelId: 'fixture-model', threadId: owner, timeZone: 'Asia/Jakarta',
+  } }));
+  const events = (await Array.fromAsync(readSseData(response.body))).map(JSON.parse);
+  assert.equal(events[0].prefix, answer.content);
+  assert.equal(events.at(-1).metadata.providerReasoning, 'high');
+  assert.equal(events.at(-1).metadata.providerModel, 'actual-model');
+  assert.equal(saves.at(-1).p_content, 'Awal. Lanjutan.');
+  assert.equal(saves.at(-1).p_status, 'completed');
+});
+
+test('bulk conversation actions require explicit scope and target only owner rows', async () => {
+  const actions = [];
+  const h = harness({ onDatabase(url, init) {
+    assert.equal(url.searchParams.get('user_id'), 'eq.' + owner);
+    actions.push([init.method, url.searchParams.get('archived_at')]);
+    return new Response(null, { status: 204 });
+  } });
+  await h.login();
+  for (const method of ['PATCH', 'DELETE']) {
+    assert.equal((await h.handler(makeRequest('/threads', { access: token, method, body: {} }))).status, 400);
+    assert.equal((await h.handler(makeRequest('/threads', { access: token, method, body: { scope: 'all', archived: true } }))).status, 204);
+  }
+  assert.deepEqual(actions, [['PATCH', 'is.null'], ['DELETE', null]]);
 });
