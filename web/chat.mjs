@@ -1,6 +1,7 @@
 
 import { readSseData } from './stream.mjs';
 import { promptBytes, requestBytes } from './chat-limits.mjs';
+import { commands } from './chat-commands.mjs';
 
 const $ = id => document.getElementById(id);
 const compact = matchMedia('(max-width: 700px)');
@@ -17,6 +18,7 @@ const draftEdits = new Map();
 const draftWrites = new Map();
 const draftKey = () => thread?.id || 'new';
 let preferenceWrite = Promise.resolve();
+let skills = [];
 const chatPageId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 function status(id, message = '', error = false) {
@@ -50,6 +52,8 @@ function lock(message = '') {
   thread = undefined; messages = []; transient = []; activeLeaf = undefined;
   temporary = false; preferences = {}; models = []; editing = null; connection = null;
   editDraft = renameTarget = menuTarget = undefined;
+  skills = [];
+  $('slashCommands').hidden = true;
   $('threadContextMenu').hidePopover?.();
   for (const id of ['preferencesDialog','renameDialog','codexDialog','codexDiagnostics','pickerDialog','searchDialog','workspaceDialog']) if ($(id).open) $(id).close();
   for (const id of ['messages','threadList','branches','chatModel','defaultModel','chatReasoning']) $(id).replaceChildren();
@@ -131,6 +135,7 @@ function resetSelection() {
   running = null; editing = null; editDraft = undefined;
   workspaceVersion++;
   $('chatPrompt').value = '';
+  $('slashCommands').hidden = true;
   files = []; github = '';
   showAttachments();
   status('chatStatus');
@@ -205,7 +210,7 @@ function activeMessages() {
 async function formatMessage(container, content) {
   try {
     renderModule ??= import(document.documentElement.dataset.assets + '/chat-render.mjs');
-    const { renderMarkdown } = await renderModule;
+    const { renderMarkdown, previewArtifact, renderComponent } = await renderModule;
     if (!container.isConnected || container.dataset.format !== content) return;
     renderMarkdown(container, content);
     container.classList.remove('plain');
@@ -219,10 +224,36 @@ async function formatMessage(container, content) {
       const copy = document.createElement('button');
       copy.type = 'button'; copy.className = 'quiet'; copy.textContent = 'Salin kode';
       const value = code.textContent;
+      const format = language.textContent;
+      if (format === 'solver-file') { pre.remove(); continue; }
       copy.addEventListener('click', () => copyText(value));
       header.append(language, copy);
       pre.replaceWith(panel);
       panel.append(header, pre);
+      if (['html', 'svg', 'solver-component'].includes(format)) {
+        const preview = document.createElement('details'); preview.className = 'inline-artifact';
+        const summary = document.createElement('summary'); summary.textContent = 'Tampilkan pratinjau';
+        preview.append(summary);
+        preview.addEventListener('toggle', () => {
+          if (!preview.open || preview.children.length > 1) return;
+          if (format === 'solver-component') {
+            renderComponent(preview, value);
+          } else {
+            const frame = document.createElement('iframe');
+            frame.title = 'Pratinjau ' + format.toUpperCase();
+            frame.setAttribute('sandbox', '');
+            frame.srcdoc = previewArtifact(value);
+            preview.append(frame);
+          }
+        });
+        panel.after(preview);
+      }
+      if (format === 'skill-md' && !temporary && !running) {
+        const review = document.createElement('button');
+        review.type = 'button'; review.textContent = 'Tinjau skill';
+        review.onclick = () => openWorkspace('skill', value);
+        panel.after(review);
+      }
     }
   } catch { /* Plain text remains usable. */ }
 }
@@ -259,7 +290,7 @@ function formatUsage(usage) {
 
 function responseDetails(value) {
   const info = value.response_metadata ?? {};
-  const toolLabels = { web: 'Pencarian web', github: 'GitHub' };
+  const toolLabels = { web: 'Pencarian web', github: 'GitHub', document: 'Pembuatan dokumen' };
   const toolStates = { started: 'berjalan', completed: 'selesai', failed: 'gagal' };
   const tools = Object.entries(info.tools || {}).filter(([tool]) => toolLabels[tool])
     .map(([tool, state]) => toolLabels[tool] + ' · ' + (toolStates[state] || state));
@@ -271,6 +302,7 @@ function responseDetails(value) {
     ['Pencarian web', info.webMode && !tools.some(tool => tool.startsWith(toolLabels.web))
       ? (info.webMode === 'off' ? 'Nonaktif untuk respons ini' : 'Belum ada aktivitas tercatat') : ''],
     ['Alat', tools.join(', ')],
+    ['Skill', info.skill],
     ['Token', formatUsage(value.usage)],
     ['Durasi', Number.isFinite(info.durationMs) ? (info.durationMs / 1000).toFixed(1) + ' dtk' : ''],
     ['Kode status', info.reason],
@@ -311,7 +343,7 @@ function renderMessages() {
     who.textContent = value.role === 'user' ? 'Anda' : 'Codex';
     const body = document.createElement('div');
     body.className = 'message-body plain';
-    body.textContent = value.content;
+    body.textContent = displayContent(value.content);
     row.append(who);
     if (value.reasoning_summary) {
       const detail = document.createElement('details');
@@ -324,8 +356,8 @@ function renderMessages() {
     }
     row.append(body);
     if (value.role === 'assistant' && value.content) {
-      body.dataset.format = value.content;
-      formatMessage(body, value.content);
+      body.dataset.format = displayContent(value.content);
+      formatMessage(body, body.dataset.format);
     }
     if (value.sources?.length) {
       const links = document.createElement('div');
@@ -342,7 +374,20 @@ function renderMessages() {
       const links = document.createElement('div');
       links.className = 'attachment-list';
       for (const file of value.attachments) {
-        if (!chatPageId.test(file.id)) continue;
+        if (!chatPageId.test(file.id)) {
+          if (temporary && file.bytes) {
+            const download = document.createElement('button');
+            download.type = 'button'; download.textContent = 'Unduh ' + file.name;
+            download.onclick = () => {
+              const data = Uint8Array.from(atob(file.bytes), char => char.charCodeAt(0));
+              const location = URL.createObjectURL(new Blob([data], { type: file.format }));
+              const link = document.createElement('a'); link.href = location; link.download = file.name; link.click();
+              setTimeout(() => URL.revokeObjectURL(location), 1000);
+            };
+            links.append(download);
+          }
+          continue;
+        }
         const link = document.createElement('a');
         link.href = '/api/chat/workspace/' + file.id + '/download'; link.textContent = file.name;
         links.append(link);
@@ -871,6 +916,7 @@ function syncRunning() {
   $('sendMessage').hidden = Boolean(running);
   $('stopMessage').hidden = !running;
   $('chatPrompt').readOnly = Boolean(running);
+  if (running) $('slashCommands').hidden = true;
   $('sendMessage').disabled = !models.length || !($('chatPrompt').value.trim()) || Boolean(uploadRequest);
   for (const id of ['modelPicker', 'reasoningPicker', 'chatModel', 'chatReasoning']) $(id).disabled = Boolean(running);
   for (const button of document.querySelectorAll('[data-tool]')) button.disabled = Boolean(running) || preferences.web_mode === 'disabled';
@@ -902,6 +948,10 @@ function scrollToBottom() {
 }
 $('chatThread').addEventListener('scroll', syncScroll, { passive: true });
 $('chatToBottom').onclick = scrollToBottom;
+
+function displayContent(content) {
+  return content.replace(/(^|\n)[ \t]*```solver-file[^\n]*\n[\s\S]*?(?:\n[ \t]*```[ \t]*(?=\n|$)|(?![\s\S]))/g, '');
+}
 
 async function recoverResponse(id, responseId, version) {
   for (const delay of [300, 750, 1500, 2500]) {
@@ -1012,9 +1062,9 @@ async function respond({ regenerate, continueReply = false } = {}) {
         if (row?.dataset.message === reply.id && !markdownTimer) markdownTimer = setTimeout(() => {
           markdownTimer = null;
           const body = row.querySelector('.message-body');
-          if (body.classList.contains('plain')) body.textContent = reply.content;
-          body.dataset.format = reply.content;
-          formatMessage(body, reply.content);
+          if (body.classList.contains('plain')) body.textContent = displayContent(reply.content);
+          body.dataset.format = displayContent(reply.content);
+          formatMessage(body, body.dataset.format);
           if (follow && nearBottom()) scrollToBottom();
           else syncScroll();
         }, 110);
@@ -1028,8 +1078,11 @@ async function respond({ regenerate, continueReply = false } = {}) {
       } else if (event.type === 'attachments' && user) {
         user.attachments = event.attachments;
         renderMessages();
+      } else if (event.type === 'document' && reply) {
+        reply.attachments = [event.file];
+        renderMessages();
       } else if (event.type.startsWith('tool.')) {
-        const labels = { github: 'GitHub', web: 'Pencarian web' };
+        const labels = { github: 'GitHub', web: 'Pencarian web', document: 'Pembuatan dokumen' };
         const phases = { 'tool.started': 'Berjalan', 'tool.completed': 'Selesai', 'tool.failed': 'Gagal' };
         status('chatStatus', [labels[event.tool], phases[event.type]].filter(Boolean).join(' · '), event.type === 'tool.failed');
       } else if (event.type === 'response.retrying') {
@@ -1067,13 +1120,52 @@ async function respond({ regenerate, continueReply = false } = {}) {
   }
 }
 $('chatForm').addEventListener('submit', event => { event.preventDefault(); respond(); });
-$('chatPrompt').addEventListener('input', () => { sizePrompt(); syncRunning(); if (!editing) queueDraft(); });
+$('chatPrompt').addEventListener('input', () => { sizePrompt(); syncRunning(); showCommands(); if (!editing) queueDraft(); });
 $('chatPrompt').addEventListener('keydown', event => {
+  if (event.key === 'ArrowDown' && !$('slashCommands').hidden) {
+    event.preventDefault();
+    $('slashCommands').querySelector('button')?.focus();
+    return;
+  }
+  if (event.key === 'Escape') $('slashCommands').hidden = true;
   if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
   if ($('sendMessage').disabled || running) return;
   event.preventDefault();
   $('chatForm').requestSubmit();
 });
+
+function showCommands() {
+  const menu = $('slashCommands');
+  const prefix = /^\/([a-z0-9-]*)$/i.exec($('chatPrompt').value)?.[1]?.toLowerCase();
+  menu.replaceChildren();
+  if (prefix !== undefined && !running) {
+    const options = [...Object.entries(commands), ...skills.map(skill => [skill.resource_key, 'Skill tersimpan'])];
+    for (const [name, label] of options.filter(([name]) => name.startsWith(prefix)).slice(0, 10)) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'quiet';
+      button.textContent = '/' + name + ' · ' + label;
+      button.onclick = () => {
+        $('chatPrompt').value = '/' + name + ' ';
+        $('chatPrompt').focus();
+        showCommands(); sizePrompt(); syncRunning(); queueDraft();
+      };
+      menu.append(button);
+    }
+  }
+  menu.hidden = !menu.childElementCount;
+}
+$('slashCommands').addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    $('slashCommands').hidden = true;
+    $('chatPrompt').focus();
+  }
+});
+
+async function refreshSkills() {
+  const version = sessionVersion;
+  const { items } = await api('/workspace?kind=skill');
+  if (signedIn && version === sessionVersion) skills = items;
+}
 
 let workspaceRequest, uploadRequest;
 function memoryEnabled() { return preferences.memory_enabled === true; }
@@ -1165,6 +1257,7 @@ async function openWorkspace(kind, initial) {
         preferences.memory_enabled = saved.memory_enabled;
       },
       insert(value) { $('chatPrompt').value = value; sizePrompt(); syncRunning(); queueDraft(); },
+      refreshSkills,
       openCollection: chooseCollection, move: id => changeThread({ collectionId: id }),
       setGitHub(value) { github = value; showAttachments(); },
       notice: (message, error) => status('workspaceStatus', message, error),
@@ -1520,6 +1613,7 @@ async function unlock() {
   syncRunning();
   renderThread();
   const history = loadHistory();
+  refreshSkills().catch(() => {});
   try {
     const prefs = await api('/preferences');
     if (session !== sessionVersion) return;

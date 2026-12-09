@@ -82,6 +82,7 @@
           <div id="messages" aria-live="off"></div>
         </div>
         <div class="chat-bottom">
+          <div id="slashCommands" role="group" aria-label="Perintah chat" hidden></div>
           <button id="chatToBottom" class="quiet icon-button" type="button" aria-label="Ke pesan terakhir" title="Ke pesan terakhir" hidden>↓</button>
           <button id="connectCodex" class="primary" type="button" hidden>Hubungkan Codex</button>
           <p id="chatStatus" role="status" class="status" hidden></p>
@@ -188,6 +189,7 @@
       <div class="settings-actions">
         <button type="button" data-workspace="memory">Kelola memori</button>
         <button type="button" data-workspace="prompt">Prompt tersimpan</button>
+        <button type="button" data-workspace="skill">Kelola skill</button>
       </div>
       </section>
       <section data-panel="usage" hidden><h3>7 hari terakhir</h3><div id="providerUsage" aria-live="polite"></div></section>

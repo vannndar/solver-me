@@ -69,3 +69,24 @@ export function previewArtifact(source) {
   });
   return '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:;">' + fragment;
 }
+
+export function renderComponent(host, source) {
+  let component;
+  try { component = JSON.parse(source); } catch { /* The fallback below is visible. */ }
+  const items = component?.items;
+  if (component?.type !== 'accordion' || !Array.isArray(items) || !items.length || items.length > 20 ||
+    !items.every(item => typeof item?.title === 'string' && typeof item?.text === 'string')) {
+    host.append('Format komponen tidak didukung.');
+    return;
+  }
+  const group = document.createElement('div');
+  group.setAttribute('aria-label', 'Bagian interaktif');
+  for (const item of items) {
+    const section = document.createElement('details');
+    const title = document.createElement('summary'); title.textContent = item.title.slice(0, 160);
+    const text = document.createElement('p'); text.textContent = item.text.slice(0, 6000);
+    section.append(title, text);
+    group.append(section);
+  }
+  host.append(group);
+}

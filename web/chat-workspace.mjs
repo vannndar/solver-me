@@ -4,6 +4,7 @@ import { uploadBytes } from './chat-limits.mjs';
 const titles = {
   project: 'Proyek dan folder', file: 'Pustaka file', artifact: 'Artefak', prompt: 'Prompt tersimpan',
   memory: 'Memori lintas chat', github: 'File GitHub', image: 'Buat gambar', compare: 'Bandingkan respons', move: 'Pindah percakapan',
+  skill: 'Skill Manager',
 };
 const formats = { html: 'HTML', svg: 'SVG', markdown: 'Markdown', text: 'Teks atau kode' };
 const accepted = 'image/png,image/jpeg,image/webp,.pdf,.docx,.txt,.md,.csv,.json';
@@ -84,7 +85,40 @@ export async function workspaceView(app, kind, initial) {
   async function remove(item) {
     if (!confirm('Hapus “' + item.name + '”?')) return;
     await api('/workspace/' + item.id, { method: 'DELETE' });
+    if (item.kind === 'skill') await app.refreshSkills();
     await workspaceView(app, kind);
+  }
+  if (kind === 'skill') {
+    const form = node('form');
+    const importFile = field(form, 'Impor SKILL.md', node('input', null, { type: 'file', accept: '.md,text/markdown' }));
+    const body = field(form, 'Isi SKILL.md', node('textarea', null, { required: true, maxLength: 24_000, rows: 12,
+      value: initial || '---\nname: skill-baru\ndescription: Tujuan dan kapan skill ini dipakai.\n---\n\nTulis instruksi di sini.\n' }));
+    let target;
+    const submit = node('button', 'Setujui dan simpan', { type: 'submit', className: 'primary' });
+    importFile.onchange = attempts(async () => {
+      const file = importFile.files[0];
+      if (!file || file.size > 24_000) throw new Error('Pilih SKILL.md maksimal 24 KB.');
+      body.value = await file.text(); target = undefined; submit.textContent = 'Setujui dan simpan';
+    });
+    form.onsubmit = attempts(async () => {
+      submit.disabled = true;
+      try {
+        await api('/workspace' + (target ? '/' + target.id : ''), { method: target ? 'PATCH' : 'POST', body: { kind: 'skill', content: body.value } });
+        await app.refreshSkills();
+        await workspaceView(app, kind);
+        notice('Skill tersimpan.');
+      } finally { submit.disabled = false; }
+    });
+    form.append(submit);
+    root.append(form);
+    for (const item of await items('skill')) {
+      row(root, '/' + item.resource_key, button('Edit', () => {
+        target = item; body.value = item.content; submit.textContent = 'Setujui perubahan'; body.focus();
+      }), button('Pakai', () => {
+        app.insert('/' + item.resource_key + ' '); dialog.close();
+      }), button('Unduh', () => download(item.content, 'SKILL.md')), button('Hapus', attempts(() => remove(item))));
+    }
+    return;
   }
   function editor(item, format = 'text') {
     root.querySelector('form')?.remove();

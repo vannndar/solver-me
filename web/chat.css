@@ -68,6 +68,7 @@ body.chat-page {
 .thread-context-menu:popover-open { display: grid; }
 .thread-context-menu button { text-align: start; border-color: transparent; }
 .thread-context-menu button:focus-visible { outline-offset: -2px; }
+.chat-workspace .danger, #preferencesDialog .danger, .thread-context-menu .danger { color: var(--error, #c43d36); }
 .workspace-footer { border-top: 1px solid var(--border); padding-top: 6px; margin-top: 8px; }
 .workspace-profile { display: flex; align-items: center; width: 100%; gap: 12px; text-align: start; }
 .profile-mark { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--control-border); border-radius: 10px; color: var(--text); background: var(--raised); }
@@ -134,6 +135,13 @@ body.chat-page {
 .response-details dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; margin: 8px 0; }
 .response-details dd { margin: 0; overflow-wrap: anywhere; }
 #cancelEdit { margin-inline: 8px; }
+#slashCommands { position: absolute; z-index: 3; bottom: calc(100% + 8px); inset-inline-start: 0;
+  width: min(300px, 100%); max-height: 260px; overflow: auto; padding: 5px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+#slashCommands button { display: block; width: 100%; text-align: start; }
+.inline-artifact { margin-block: 8px 14px; }
+.inline-artifact iframe { display: block; width: 100%; min-height: 230px; margin-block: 8px;
+  border: 1px solid var(--border); border-radius: 8px; background: #fff; }
 .chat-bottom .status { margin: 5px 0; }
 #connectCodex { margin-bottom: 8px; }
 #chatForm { border: 1px solid var(--border); border-radius: 23px; padding: 8px; background: var(--composer); }

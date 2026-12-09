@@ -90,7 +90,7 @@ test('creating a chat accepts an empty request stream and rejects malformed JSON
 
 test('all private chat surfaces deny anonymous and authenticated non-owner requests before data or inference', async () => {
   const h = harness({ provider: { models: () => assert.fail('must not discover models'), stream: () => assert.fail('must not infer') } });
-  const routes = [['/session'], ['/threads'], ['/threads/' + owner + '/messages'], ['/preferences'], ['/models'], ['/codex/status'],
+  const routes = [['/session'], ['/threads'], ['/threads/' + owner + '/messages'], ['/preferences'], ['/models'], ['/tools'], ['/codex/status'],
     ['/attachments', 'POST'], ['/attachments/' + owner], ['/codex/connect', 'POST'], ['/codex/callback'], ['/codex/disconnect', 'POST'],
     ['/codex/diagnostics'], ['/codex/test', 'POST'],
     ['/respond', 'POST'], ['/messages/' + owner + '/regenerate', 'POST'], ['/logout', 'POST']];

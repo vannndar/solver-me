@@ -6,6 +6,7 @@ import { JSDOM } from 'jsdom';
 import { createApplication } from '../lib/web.mjs';
 import { readSseData } from '../web/stream.mjs';
 import { promptBytes, requestBytes } from '../web/chat-limits.mjs';
+import { commands } from '../web/chat-commands.mjs';
 
 test('serves distinct tool pages and assets without private cookies or third-party scripts', async () => {
   const app = createApplication({ chat: () => assert.fail('public page must not read chat data') });
@@ -83,7 +84,7 @@ test('a fresh device restores the newest chat, uses model defaults, and can star
     '/workspace': { items: [] },
   };
   window.matchMedia = () => ({ matches: false, addEventListener() {} });
-  Object.assign(window, { readSseData, promptBytes, requestBytes, TextEncoder });
+  Object.assign(window, { readSseData, promptBytes, requestBytes, commands, TextEncoder });
   window.fetch = async (path, options) => {
     const route = path.split('?')[0].slice('/api/chat'.length);
     if (options?.method === 'POST' && route === '/threads') {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { zipSync, strToU8 } from 'fflate';
+import { zipSync, strToU8, unzipSync, strFromU8 } from 'fflate';
 import { documentText, githubContext, validImage } from '../lib/chat-workspace.mjs';
 import { completedContext, contextBudget, streamReply } from '../lib/chat-stream.mjs';
 import { CodexOAuthError } from '../lib/codex/errors.mjs';
@@ -9,6 +9,8 @@ import { readSseData } from '../web/stream.mjs';
 import { systemContext } from '../lib/chat-system-context.mjs';
 import { selectTools } from '../lib/chat-tool-selector.mjs';
 import { normalizeResponsesStream } from '../lib/codex/stream.mjs';
+import { parseSkill } from '../lib/chat-skills.mjs';
+import { createDocument } from '../lib/chat-documents.mjs';
 
 test('server time follows the preferred local date across midnight', () => {
   const now = new Date('2026-12-08T17:30:00Z');
@@ -68,6 +70,33 @@ test('workspace extracts supported document text and rejects invalid binaries', 
   const xref = pdf.length;
   pdf += 'xref\n0 6\n0000000000 65535 f \n' + offsets.join('') + 'trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n' + xref + '\n%%EOF';
   assert.equal(await documentText(Buffer.from(pdf), 'application/pdf'), 'Solver PDF');
+});
+
+test('document generation writes real Office packages and a PDF, treating spreadsheet formulas as text', async () => {
+  const envelope = spec => 'Selesai.\n\n```solver-file\n' + JSON.stringify(spec) + '\n```\n';
+  const text = envelope({ title: 'Laporan Solver', sections: [{ heading: 'Ringkasan', paragraphs: ['Pembacaan file berhasil.'] }] });
+  const data = envelope({ title: 'Laporan Solver', sheets: [{ name: 'Data', rows: [['Bulan', 'Jumlah'], ['=2+2', 5]] }] });
+  for (const [format, entry] of [['xlsx', 'xl/worksheets/sheet1.xml'], ['docx', 'word/document.xml'], ['pptx', 'ppt/slides/slide2.xml']]) {
+    const file = await createDocument(format, format === 'xlsx' ? data : text);
+    assert.equal(file.name, 'Laporan Solver.' + format);
+    assert.equal(file.text, 'Selesai.');
+    const xml = strFromU8(unzipSync(file.bytes)[entry]);
+    if (format === 'xlsx') assert.doesNotMatch(xml, /<f[> ]/);
+    else assert.match(xml, /Pembacaan file berhasil/);
+  }
+  const pdf = await createDocument('pdf', text);
+  assert.match(await documentText(pdf.bytes, 'application/pdf'), /Pembacaan file berhasil/);
+  await assert.rejects(createDocument('xlsx', envelope({ title: 'Invalid', sheets: [{ name: 'Test', rows: [[{ formula: '=1' }]] }] })),
+    { code: 'DOCUMENT_INVALID' });
+});
+
+test('Skill Manager accepts portable frontmatter and rejects reserved or unsafe input', () => {
+  const skill = '---\nname: ringkas-laporan\ndescription: >-\n  Ringkas laporan dan sebutkan batasannya.\n---\n\nGunakan sumber resmi.';
+  assert.deepEqual(parseSkill(skill), { name: 'ringkas-laporan', description: 'Ringkas laporan dan sebutkan batasannya.',
+    instructions: 'Gunakan sumber resmi.' });
+  assert.throws(() => parseSkill(skill.replace('ringkas-laporan', 'web')), { code: 'SKILL_INVALID' });
+  assert.throws(() => parseSkill(skill.replace('ringkas-laporan', '../skill')), { code: 'SKILL_INVALID' });
+  assert.equal(selectTools({ messages: [{ role: 'user', content: 'Buatkan Excel data anggaran' }] }).fileFormat, 'xlsx');
 });
 
 test('GitHub context reads one text file and keeps credentials on the fixed API origin', async () => {
