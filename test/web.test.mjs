@@ -5,6 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
 import { createApplication } from '../lib/web.mjs';
 import { readSseData } from '../web/stream.mjs';
+import { promptBytes, requestBytes } from '../web/chat-limits.mjs';
+import { commands } from '../web/chat-commands.mjs';
 
 test('serves distinct tool pages and assets without private cookies or third-party scripts', async () => {
   const app = createApplication({ chat: () => assert.fail('public page must not read chat data') });
@@ -82,7 +84,7 @@ test('a fresh device restores the newest chat, uses model defaults, and can star
     '/workspace': { items: [] },
   };
   window.matchMedia = () => ({ matches: false, addEventListener() {} });
-  window.readSseData = readSseData;
+  Object.assign(window, { readSseData, promptBytes, requestBytes, commands, TextEncoder });
   window.fetch = async (path, options) => {
     const route = path.split('?')[0].slice('/api/chat'.length);
     if (options?.method === 'POST' && route === '/threads') {
@@ -102,7 +104,7 @@ test('a fresh device restores the newest chat, uses model defaults, and can star
     return Response.json(routes[route]);
   };
   try {
-    window.eval(source.replace(/^import .*;$/m, ''));
+    window.eval(source.replace(/^import .*;$/gm, ''));
     for (let i = 0; i < 10 && get('threadTitle').textContent !== recent.title; i++) await new Promise(setImmediate);
     assert.equal(get('threadTitle').textContent, recent.title);
     assert.equal(get('chatReasoning').selectedOptions[0].textContent, 'Bawaan (medium)');
@@ -115,7 +117,7 @@ test('a fresh device restores the newest chat, uses model defaults, and can star
     get('chatForm').requestSubmit();
     for (let i = 0; i < 10 && get('chatPrompt').readOnly; i++) await new Promise(setImmediate);
     assert.deepEqual(posts, [
-      { route: '/threads', body: '{}', contentType: 'application/json' },
+      { route: '/threads', body: '{"draft":"test"}', contentType: 'application/json' },
       { route: '/respond', threadId: created.id, content: 'test' },
     ]);
     assert.equal(get('threadTitle').textContent, 'test');

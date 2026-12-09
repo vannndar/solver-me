@@ -1,20 +1,24 @@
 
 import { readSseData } from './stream.mjs';
+import { promptBytes, requestBytes } from './chat-limits.mjs';
+import { commands } from './chat-commands.mjs';
 
 const $ = id => document.getElementById(id);
 const compact = matchMedia('(max-width: 700px)');
-const statuses = { pending: 'Menunggu', streaming: 'Menjawab…', partial: 'Jawaban sebagian',
-  failed: 'Belum selesai', stopped: 'Dihentikan' };
+const statuses = { pending: 'Menunggu', streaming: 'Menjawab…', partial: 'Respons belum lengkap',
+  failed: 'Respons gagal', stopped: 'Dihentikan' };
 let signedIn = false, workspaceVersion = 0, historyRequest = 0, sessionVersion = 0;
 let thread, messages = [], activeLeaf, models = [], preferences = {}, connection = null;
 let temporary = false, transient = [], historyOpen = !compact.matches, running, editing, historyPage = 0;
 let messagePage = 0, olderMessages = false;
 let renderModule, searchTimer, codexTransactionId;
-let activeCollection, archiveOpen = false, favorites = [], toolMode = '', github = '', files = [];
-let workspaceModule, pickerOrigin, searchVersion = 0, searchPage = 0, cancelDictation;
+let activeCollection, archiveOpen = false, favorites = [], searchWeb = false, github = '', files = [];
+let workspaceModule, pickerOrigin, searchVersion = 0, searchPage = 0, cancelDictation, renameTarget, menuTarget, editDraft;
 const draftEdits = new Map();
 const draftWrites = new Map();
 const draftKey = () => thread?.id || 'new';
+let preferenceWrite = Promise.resolve();
+let skills = [];
 const chatPageId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 function status(id, message = '', error = false) {
@@ -47,6 +51,10 @@ function lock(message = '') {
   workspaceVersion++; historyRequest++; sessionVersion++;
   thread = undefined; messages = []; transient = []; activeLeaf = undefined;
   temporary = false; preferences = {}; models = []; editing = null; connection = null;
+  editDraft = renameTarget = menuTarget = undefined;
+  skills = [];
+  $('slashCommands').hidden = true;
+  $('threadContextMenu').hidePopover?.();
   for (const id of ['preferencesDialog','renameDialog','codexDialog','codexDiagnostics','pickerDialog','searchDialog','workspaceDialog']) if ($(id).open) $(id).close();
   for (const id of ['messages','threadList','branches','chatModel','defaultModel','chatReasoning']) $(id).replaceChildren();
   for (const id of ['chatPassword','chatPrompt','instructions','newTitle','chatSearch','threadTitle','connectionStatus']) {
@@ -54,9 +62,9 @@ function lock(message = '') {
   }
   status('chatStatus');
   $('codexForm').reset();
-  files = []; favorites = []; activeCollection = null; archiveOpen = false; github = ''; toolMode = '';
-  for (const button of document.querySelectorAll('[data-tool],#toggleArchive')) button.setAttribute('aria-pressed', 'false');
-  $('toolsMenu').querySelector('summary').textContent = 'Alat';
+  files = []; favorites = []; activeCollection = null; archiveOpen = false; github = ''; searchWeb = false;
+  $('searchWeb').setAttribute('aria-pressed', 'false');
+  $('toggleArchive').setAttribute('aria-pressed', 'false');
   $('clearCollection').hidden = true;
   showAttachments();
   $('codexAuthorize').removeAttribute('href');
@@ -124,9 +132,11 @@ function restoreSidebar() {
 function resetSelection() {
   running?.controller.abort();
   uploadRequest?.abort();
-  running = null; editing = null;
+  running = null; editing = null; editDraft = undefined;
   workspaceVersion++;
   $('chatPrompt').value = '';
+  $('slashCommands').hidden = true;
+  searchWeb = false;
   files = []; github = '';
   showAttachments();
   status('chatStatus');
@@ -135,7 +145,8 @@ function resetSelection() {
 function sizeAwareModel() {
   const selected = models.find(model => model.id === $('chatModel').value);
   const options = selected?.reasoning ?? [];
-  const reasoning = $('chatReasoning').value;
+  const reasoning = preferences.default_reasoning && Object.hasOwn(preferences.default_reasoning, selected?.id)
+    ? preferences.default_reasoning[selected.id] : '';
   $('reasonField').hidden = !options.length && !selected?.defaultReasoning;
   const defaultLabel = selected?.defaultReasoning ? 'Bawaan (' + selected.defaultReasoning + ')' : 'Bawaan';
   $('chatReasoning').replaceChildren(new Option(defaultLabel, ''),
@@ -200,7 +211,7 @@ function activeMessages() {
 async function formatMessage(container, content) {
   try {
     renderModule ??= import(document.documentElement.dataset.assets + '/chat-render.mjs');
-    const { renderMarkdown } = await renderModule;
+    const { renderMarkdown, previewArtifact, renderComponent } = await renderModule;
     if (!container.isConnected || container.dataset.format !== content) return;
     renderMarkdown(container, content);
     container.classList.remove('plain');
@@ -214,10 +225,36 @@ async function formatMessage(container, content) {
       const copy = document.createElement('button');
       copy.type = 'button'; copy.className = 'quiet'; copy.textContent = 'Salin kode';
       const value = code.textContent;
+      const format = language.textContent;
+      if (format === 'solver-file') { pre.remove(); continue; }
       copy.addEventListener('click', () => copyText(value));
       header.append(language, copy);
       pre.replaceWith(panel);
       panel.append(header, pre);
+      if (['html', 'svg', 'solver-component'].includes(format)) {
+        const preview = document.createElement('details'); preview.className = 'inline-artifact';
+        const summary = document.createElement('summary'); summary.textContent = 'Tampilkan pratinjau';
+        preview.append(summary);
+        preview.addEventListener('toggle', () => {
+          if (!preview.open || preview.children.length > 1) return;
+          if (format === 'solver-component') {
+            renderComponent(preview, value);
+          } else {
+            const frame = document.createElement('iframe');
+            frame.title = 'Pratinjau ' + format.toUpperCase();
+            frame.setAttribute('sandbox', '');
+            frame.srcdoc = previewArtifact(value);
+            preview.append(frame);
+          }
+        });
+        panel.after(preview);
+      }
+      if (format === 'skill-md' && !temporary && !running) {
+        const review = document.createElement('button');
+        review.type = 'button'; review.textContent = 'Tinjau skill';
+        review.onclick = () => openWorkspace('skill', value);
+        panel.after(review);
+      }
     }
   } catch { /* Plain text remains usable. */ }
 }
@@ -252,6 +289,37 @@ function formatUsage(usage) {
   return parts.join(' · ');
 }
 
+function responseDetails(value) {
+  const info = value.response_metadata ?? {};
+  const toolLabels = { web: 'Pencarian web', github: 'GitHub', document: 'Pembuatan dokumen' };
+  const toolStates = { started: 'berjalan', completed: 'selesai', failed: 'gagal' };
+  const tools = Object.entries(info.tools || {}).filter(([tool]) => toolLabels[tool])
+    .map(([tool, state]) => toolLabels[tool] + ' · ' + (toolStates[state] || state));
+  const rows = [
+    ['Model pilihan', info.requestedModel || value.model_id],
+    ['Model dari provider', info.providerModel],
+    ['Penalaran dikirim', info.requestedReasoning || (info.requestedModel ? 'Bawaan provider' : '')],
+    ['Penalaran dilaporkan', info.providerReasoning],
+    ['Pencarian web', info.webMode && !tools.some(tool => tool.startsWith(toolLabels.web))
+      ? (info.webMode === 'off' ? 'Nonaktif untuk respons ini' : 'Belum ada aktivitas tercatat') : ''],
+    ['Alat', tools.join(', ')],
+    ['Skill', info.skill],
+    ['Token', formatUsage(value.usage)],
+    ['Durasi', Number.isFinite(info.durationMs) ? (info.durationMs / 1000).toFixed(1) + ' dtk' : ''],
+    ['Kode status', info.reason],
+  ].filter(([, text]) => text);
+  if (!rows.length) return null;
+  const details = document.createElement('details'); details.className = 'response-details';
+  const summary = document.createElement('summary'); summary.textContent = 'Detail respons';
+  const list = document.createElement('dl');
+  for (const [label, text] of rows) {
+    const term = document.createElement('dt'), description = document.createElement('dd');
+    term.textContent = label; description.textContent = text; list.append(term, description);
+  }
+  details.append(summary, list);
+  return details;
+}
+
 function renderMessages() {
   const parentIds = new Set(messages.map(message => message.parent_id));
   const leaves = messages.filter(message => message.role === 'assistant' && !parentIds.has(message.id));
@@ -276,7 +344,7 @@ function renderMessages() {
     who.textContent = value.role === 'user' ? 'Anda' : 'Codex';
     const body = document.createElement('div');
     body.className = 'message-body plain';
-    body.textContent = value.content;
+    body.textContent = displayContent(value.content);
     row.append(who);
     if (value.reasoning_summary) {
       const detail = document.createElement('details');
@@ -289,8 +357,8 @@ function renderMessages() {
     }
     row.append(body);
     if (value.role === 'assistant' && value.content) {
-      body.dataset.format = value.content;
-      formatMessage(body, value.content);
+      body.dataset.format = displayContent(value.content);
+      formatMessage(body, body.dataset.format);
     }
     if (value.sources?.length) {
       const links = document.createElement('div');
@@ -307,7 +375,20 @@ function renderMessages() {
       const links = document.createElement('div');
       links.className = 'attachment-list';
       for (const file of value.attachments) {
-        if (!chatPageId.test(file.id)) continue;
+        if (!chatPageId.test(file.id)) {
+          if (temporary && file.bytes) {
+            const download = document.createElement('button');
+            download.type = 'button'; download.textContent = 'Unduh ' + file.name;
+            download.onclick = () => {
+              const data = Uint8Array.from(atob(file.bytes), char => char.charCodeAt(0));
+              const location = URL.createObjectURL(new Blob([data], { type: file.format }));
+              const link = document.createElement('a'); link.href = location; link.download = file.name; link.click();
+              setTimeout(() => URL.revokeObjectURL(location), 1000);
+            };
+            links.append(download);
+          }
+          continue;
+        }
         const link = document.createElement('a');
         link.href = '/api/chat/workspace/' + file.id + '/download'; link.textContent = file.name;
         links.append(link);
@@ -317,10 +398,11 @@ function renderMessages() {
     const label = document.createElement('small');
     label.className = 'response-status';
     const stateText = value.status === 'completed' ? '' : statuses[value.status] || '';
-    const usageText = value.role === 'assistant' ? formatUsage(value.usage) : '';
-    label.textContent = [stateText, usageText].filter(Boolean).join(' · ');
+    label.textContent = stateText;
     label.hidden = !label.textContent;
     row.append(label);
+    const details = value.role === 'assistant' && responseDetails(value);
+    if (details) row.append(details);
     const actions = document.createElement('div');
     actions.className = 'message-actions';
     function button(text, symbol, handler) {
@@ -332,15 +414,22 @@ function renderMessages() {
       actions.append(control);
     }
     if (value.content) button('Salin pesan', 'copy', () => copyText(value.content));
-    if (!temporary && models.length && value.role === 'user' && !running) {
+    if (models.length && value.role === 'user' && !running) {
       button('Edit pesan', 'edit', () => {
+        if (!editing) editDraft = $('chatPrompt').value;
         editing = value; $('chatPrompt').value = value.content;
-        status('chatStatus', 'Edit pesan lalu kirim untuk membuat cabang baru.');
-        $('chatPrompt').focus();
+        status('chatStatus', temporary ? 'Edit dan kirim ulang pesan.' : 'Edit dan kirim untuk membuat cabang baru.');
+        sizePrompt(); syncRunning(); $('chatPrompt').focus();
       });
     }
-    if (!temporary && models.length && value.role === 'assistant' && !running && !['streaming','pending'].includes(value.status)) {
+    if (models.length && value.role === 'assistant' && !running && !['streaming','pending'].includes(value.status)) {
       button(value.status === 'completed' ? 'Buat ulang dengan model terpilih' : 'Coba lagi', 'retry', () => respond({ regenerate: value }));
+      if (value.content && ['partial', 'stopped'].includes(value.status)) {
+        const continuation = document.createElement('button');
+        continuation.type = 'button'; continuation.className = 'quiet'; continuation.textContent = 'Lanjutkan respons';
+        continuation.onclick = () => respond({ regenerate: value, continueReply: true });
+        actions.append(continuation);
+      }
     }
     if (value.role === 'assistant' && value.content && value.status === 'completed') {
       if ('speechSynthesis' in window && 'SpeechSynthesisUtterance' in window) {
@@ -371,20 +460,50 @@ function renderMessages() {
     fragment.append(row);
   }
   $('messages').replaceChildren(fragment);
+  syncScroll();
 }
 
 function fillModels() {
-  const previous = $('chatModel').value;
   const choices = models.map(model => new Option(model.label || model.id, model.id));
   $('chatModel').replaceChildren(...choices);
   $('defaultModel').replaceChildren(new Option('Bawaan', ''), ...models.map(model => new Option(model.label || model.id, model.id)));
-  const selected = models.some(model => model.id === previous) ? previous : preferences.default_model;
-  if (models.some(model => model.id === selected)) $('chatModel').value = selected;
+  const candidates = [!temporary && thread?.composer_model, !temporary && messages.find(message => message.id === activeLeaf)?.model_id,
+    preferences.default_model];
+  const selected = candidates.find(id => models.some(model => model.id === id));
+  if (selected) $('chatModel').value = selected;
   $('defaultModel').value = preferences.default_model ?? '';
 }
-$('chatModel').addEventListener('change', () => {
-  $('chatReasoning').value = '';
+function savePreferences(body) {
+  const session = sessionVersion;
+  const next = preferenceWrite.catch(() => {}).then(() => {
+    if (session !== sessionVersion) throw new Error('Sesi berubah.');
+    return api('/preferences', { method: 'PATCH', body });
+  });
+  preferenceWrite = next;
+  return next;
+}
+$('chatModel').addEventListener('change', async () => {
+  if (running) return;
+  const modelId = $('chatModel').value;
+  const selected = !temporary && thread;
+  const version = workspaceVersion;
+  if (selected) selected.composer_model = modelId;
+  else preferences.default_model = modelId;
   sizeAwareModel();
+  try {
+    if (selected) await api('/threads/' + selected.id, { method: 'PATCH', body: { modelId } });
+    else await savePreferences({ defaultModel: modelId });
+  } catch (error) { if (version === workspaceVersion) status('chatStatus', error.message, true); }
+});
+$('chatReasoning').addEventListener('change', async () => {
+  if (running) return;
+  const reasoningModel = $('chatModel').value;
+  const reasoning = $('chatReasoning').value || null;
+  const version = workspaceVersion;
+  preferences.default_reasoning = { ...preferences.default_reasoning, [reasoningModel]: reasoning };
+  sizeAwareModel();
+  try { await savePreferences({ reasoningModel, reasoning }); }
+  catch (error) { if (version === workspaceVersion) status('chatStatus', error.message, true); }
 });
 
 function picker(kind, show = true) {
@@ -408,9 +527,9 @@ function picker(kind, show = true) {
       select.append(info);
     }
     select.onclick = () => {
+      if (running) return;
       control.value = choice.id;
-      if (isModel) control.dispatchEvent(new Event('change'));
-      else sizeAwareModel();
+      control.dispatchEvent(new Event('change'));
       $('pickerDialog').close();
     };
     row.append(select);
@@ -467,14 +586,8 @@ function historyItems(rows, append) {
     const more = document.createElement('button');
     more.type = 'button'; more.className = 'quiet row-menu'; more.textContent = '⋯';
     more.setAttribute('aria-label', 'Opsi untuk ' + value.title);
-    more.onclick = async () => {
-      if (thread?.id !== value.id) await openThread(value.id);
-      if (thread?.id === value.id) {
-        const menu = $('threadActions').querySelector('details');
-        menu.open = true;
-        menu.querySelector('summary').focus();
-      }
-    };
+    more.setAttribute('aria-controls', 'threadContextMenu');
+    more.onclick = () => openThreadMenu(value, more);
     row.append(button, more);
     group.append(row);
   }
@@ -565,9 +678,10 @@ $('copyPermalink').onclick = () => { if (thread) copyText(permalink(thread.id).h
 
 function saveDraft(key, content, keepalive = false) {
   const previous = draftWrites.get(key);
-  const send = () => keepalive ? fetch('/api/chat/workspace', { method: 'POST', credentials: 'same-origin', keepalive: true,
-    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'draft', key, name: 'Draf', content }) }) :
-    api('/workspace', { method: 'POST', body: { kind: 'draft', key, name: 'Draf', content } });
+  const body = { kind: 'draft', key, name: 'Draf', content };
+  const send = () => keepalive && new TextEncoder().encode(JSON.stringify(body)).byteLength < 64_000
+    ? fetch('/api/chat/workspace', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    : api('/workspace', { method: 'POST', body });
   const next = Promise.resolve(previous).catch(() => {}).then(send);
   draftWrites.set(key, next);
   next.catch(() => { if (signedIn && key === draftKey()) status('chatStatus', 'Draf gagal disimpan.', true); })
@@ -577,7 +691,9 @@ function saveDraft(key, content, keepalive = false) {
 function queueDraft() {
   if (!signedIn || temporary || editing) return;
   const key = draftKey();
-  const content = $('chatPrompt').value.slice(0, 8000);
+  const encoded = new TextEncoder().encode($('chatPrompt').value);
+  if (encoded.byteLength > promptBytes) return;
+  const content = $('chatPrompt').value;
   clearTimeout(draftEdits.get(key)?.timer);
   const timer = setTimeout(() => { draftEdits.delete(key); saveDraft(key, content); }, 450);
   draftEdits.set(key, { timer, content });
@@ -594,8 +710,7 @@ async function restoreDraft(version = workspaceVersion) {
   } catch { /* A missing draft leaves a usable composer. */ }
 }
 function clearDraft(key) {
-  clearTimeout(draftEdits.get(key)?.timer);
-  draftEdits.delete(key);
+  discardDraftEdit(key);
   saveDraft(key, '');
 }
 
@@ -609,19 +724,28 @@ async function openThread(id, focus = true) {
     showPermalink(id);
     messagePage = 0; olderMessages = Boolean(data.more);
     if (compact.matches) closeHistory(false);
+    fillModels();
     renderThread(); historyItems([], true);
     if (focus) $('threadTitle').focus({ preventScroll: true });
     $('chatThread').scrollTop = $('chatThread').scrollHeight;
     restoreDraft(version);
-  } catch (error) { if (signedIn && version === workspaceVersion) status('chatStatus', error.message, true); }
+  } catch (error) {
+    if (!signedIn || version !== workspaceVersion) return;
+    if (error.status === 404 && !thread) clearThreadLink();
+    status('chatStatus', error.message, true);
+  }
+}
+function clearThreadLink() {
+  showPermalink();
+  try { sessionStorage.removeItem('solver-chat-thread'); } catch { /* No saved chat to clear. */ }
 }
 $('newThread').addEventListener('click', () => {
   resetSelection();
   temporary = false; thread = undefined; activeLeaf = undefined;
   messages = []; transient = []; messagePage = 0; olderMessages = false;
-  showPermalink();
+  clearThreadLink();
   if (compact.matches) closeHistory(false);
-  try { sessionStorage.removeItem('solver-chat-thread'); } catch { /* No saved chat to clear. */ }
+  fillModels();
   renderThread();
   historyItems([], true);
   restoreDraft();
@@ -649,29 +773,36 @@ $('olderMessages').addEventListener('click', async () => {
 $('temporary').addEventListener('click', () => {
   resetSelection();
   temporary = !temporary; transient = [];
+  showPermalink(temporary ? undefined : thread?.id);
+  fillModels();
   renderThread(); historyItems([], true);
   if (temporary) $('chatPrompt').focus();
+  else restoreDraft();
 });
 
-async function changeThread(body) {
-  const version = workspaceVersion, id = thread?.id;
-  if (!id || temporary) return;
+async function changeThread(body, target = thread) {
+  if (!target) return;
   try {
-    const result = await api('/threads/' + id, { method: 'PATCH', body });
-    if (version !== workspaceVersion) return;
-    thread = result.thread;
-    activeLeaf = thread.active_leaf_id;
-    renderThread(); loadHistory();
+    const result = await api('/threads/' + target.id, { method: 'PATCH', body });
+    if (thread?.id === target.id) {
+      if (result.thread) thread = result.thread;
+      activeLeaf = thread.active_leaf_id;
+      renderThread();
+    }
+    loadHistory();
     return true;
-  } catch (error) { if (version === workspaceVersion) status('chatStatus', error.message, true); }
+  } catch (error) { if (signedIn) status('chatStatus', error.message, true); }
 }
-$('renameThread').addEventListener('click', () => {
-  $('newTitle').value = thread.title;
+function renameThread(target) {
+  if (!target) return;
+  renameTarget = target;
+  $('newTitle').value = target.title;
   $('renameDialog').showModal();
-});
+}
+$('renameThread').onclick = () => renameThread(thread);
 $('renameForm').addEventListener('submit', async event => {
   event.preventDefault();
-  if (await changeThread({ title: $('newTitle').value })) $('renameDialog').close();
+  if (renameTarget && await changeThread({ title: $('newTitle').value }, renameTarget)) $('renameDialog').close();
 });
 $('pinThread').addEventListener('click', () => changeThread({ pinned: !thread.pinned }));
 $('archiveThread').addEventListener('click', () => changeThread({ archived: !thread.archived_at }));
@@ -679,19 +810,80 @@ $('branches').addEventListener('change', () => {
   resetSelection();
   changeThread({ leafId: $('branches').value });
 });
-$('deleteThread').addEventListener('click', async () => {
-  if (!thread || !window.confirm('Hapus percakapan dan semua cabangnya?')) return;
-  const id = thread.id;
-  resetSelection();
-  const version = workspaceVersion;
+function discardDraftEdit(key) {
+  clearTimeout(draftEdits.get(key)?.timer);
+  draftEdits.delete(key);
+}
+function removeCurrentThread() {
+  if (!temporary) {
+    resetSelection();
+    clearThreadLink();
+  }
+  thread = undefined; activeLeaf = undefined; messages = [];
+  olderMessages = false;
+  if (!temporary) {
+    fillModels(); renderThread(); restoreDraft();
+  }
+}
+async function deleteThread(target) {
+  if (!target || !window.confirm('Hapus percakapan “' + target.title + '” dan semua cabangnya?')) return;
+  discardDraftEdit(target.id);
   try {
-    await api('/threads/' + id, { method: 'DELETE' });
-    if (version !== workspaceVersion) return;
-    thread = undefined; activeLeaf = undefined; messages = [];
-    olderMessages = false;
-    renderThread(); loadHistory();
-  } catch (error) { if (version === workspaceVersion) status('chatStatus', error.message, true); }
+    await draftWrites.get(target.id)?.catch(() => {});
+    await api('/threads/' + target.id, { method: 'DELETE' });
+    if (thread?.id === target.id) removeCurrentThread();
+    loadHistory();
+  } catch (error) { if (signedIn) status('chatStatus', error.message, true); }
+}
+$('deleteThread').onclick = () => deleteThread(thread);
+
+function openThreadMenu(target, button) {
+  const menu = $('threadContextMenu');
+  if (menu.matches(':popover-open')) menu.hidePopover();
+  menuTarget = target;
+  menu.querySelector('[data-thread-action=pin]').textContent = target.pinned ? 'Lepas sematan' : 'Sematkan';
+  menu.querySelector('[data-thread-action=archive]').textContent = target.archived_at ? 'Keluarkan dari arsip' : 'Arsipkan';
+  menu.showPopover({ source: button });
+  const box = button.getBoundingClientRect(), { offsetWidth, offsetHeight } = menu;
+  menu.style.left = Math.max(8, Math.min(box.right - offsetWidth, innerWidth - offsetWidth - 8)) + 'px';
+  menu.style.top = Math.max(8, Math.min(box.bottom, innerHeight - offsetHeight - 8)) + 'px';
+  menu.querySelector('button').focus();
+}
+$('threadContextMenu').addEventListener('click', event => {
+  const action = event.target.closest('[data-thread-action]')?.dataset.threadAction;
+  const target = menuTarget;
+  if (!action || !target) return;
+  $('threadContextMenu').hidePopover();
+  if (action === 'rename') renameThread(target);
+  if (action === 'pin') changeThread({ pinned: !target.pinned }, target);
+  if (action === 'archive') changeThread({ archived: !target.archived_at }, target);
+  if (action === 'copy') copyText(target.title);
+  if (action === 'delete') deleteThread(target);
 });
+
+async function changeAllThreads(archive) {
+  const message = archive ? 'Arsipkan semua percakapan tersimpan?' : 'Hapus permanen semua percakapan tersimpan, termasuk arsip?';
+  if (!window.confirm(message)) return;
+  $('archiveAllChats').disabled = $('deleteAllChats').disabled = true;
+  try {
+    if (!archive) {
+      for (const key of draftEdits.keys()) if (key !== 'new') discardDraftEdit(key);
+      await Promise.allSettled([...draftWrites].filter(([key]) => key !== 'new').map(([, write]) => write));
+    }
+    await api('/threads', { method: archive ? 'PATCH' : 'DELETE', body: { scope: 'all', ...(archive && { archived: true }) } });
+    if (archive && thread) {
+      thread.archived_at ??= new Date().toISOString();
+      renderThread();
+    }
+    if (!archive) removeCurrentThread();
+    $('preferencesDialog').close();
+    await loadHistory();
+    status('chatStatus', archive ? 'Semua chat diarsipkan.' : 'Semua chat tersimpan dihapus.');
+  } catch (error) { if (signedIn) status('preferencesStatus', error.message, true); }
+  finally { $('archiveAllChats').disabled = $('deleteAllChats').disabled = false; }
+}
+$('archiveAllChats').onclick = () => changeAllThreads(true);
+$('deleteAllChats').onclick = () => changeAllThreads(false);
 
 async function exportThread(format) {
   if (!thread) return;
@@ -725,7 +917,12 @@ function syncRunning() {
   $('sendMessage').hidden = Boolean(running);
   $('stopMessage').hidden = !running;
   $('chatPrompt').readOnly = Boolean(running);
+  if (running) $('slashCommands').hidden = true;
   $('sendMessage').disabled = !models.length || !($('chatPrompt').value.trim()) || Boolean(uploadRequest);
+  for (const id of ['modelPicker', 'reasoningPicker', 'chatModel', 'chatReasoning']) $(id).disabled = Boolean(running);
+  $('searchWeb').disabled = Boolean(running) || !models.length || preferences.web_mode === 'disabled';
+  $('searchWeb').setAttribute('aria-pressed', String(searchWeb));
+  $('cancelEdit').hidden = !editing || Boolean(running);
 }
 function sizePrompt() {
   const prompt = $('chatPrompt');
@@ -736,41 +933,98 @@ window.visualViewport?.addEventListener('resize', () => {
   document.body.style.setProperty('--chat-height', window.visualViewport.height + 'px');
 });
 $('stopMessage').addEventListener('click', () => running?.controller.abort());
+$('cancelEdit').onclick = () => {
+  $('chatPrompt').value = editDraft ?? '';
+  editing = null; editDraft = undefined;
+  status('chatStatus'); sizePrompt(); syncRunning(); $('chatPrompt').focus();
+};
 
-async function respond({ regenerate } = {}) {
+function nearBottom() {
+  const view = $('chatThread');
+  return view.scrollHeight - view.scrollTop - view.clientHeight < 160;
+}
+function syncScroll() { $('chatToBottom').hidden = nearBottom() || $('chatEmpty').hidden === false; }
+function scrollToBottom() {
+  $('chatThread').scrollTop = $('chatThread').scrollHeight;
+  syncScroll();
+}
+$('chatThread').addEventListener('scroll', syncScroll, { passive: true });
+$('chatToBottom').onclick = scrollToBottom;
+
+function displayContent(content) {
+  return content.replace(/(^|\n)[ \t]*```solver-file[^\n]*\n[\s\S]*?(?:\n[ \t]*```[ \t]*(?=\n|$)|(?![\s\S]))/g, '');
+}
+
+async function recoverResponse(id, responseId, version) {
+  for (const delay of [300, 750, 1500, 2500]) {
+    await new Promise(resolve => setTimeout(resolve, delay));
+    if (!signedIn || workspaceVersion !== version || running || thread?.id !== id) return;
+    try {
+      const data = await api('/threads/' + id + '/messages');
+      if (workspaceVersion !== version || running || thread?.id !== id) return;
+      const recovered = data.messages.find(message => message.id === responseId);
+      if (!recovered || ['pending', 'streaming'].includes(recovered.status)) continue;
+      messages = mergeMessages(messages, data.messages);
+      thread = data.thread; activeLeaf = thread.active_leaf_id;
+      renderThread();
+      status('chatStatus', recovered.status === 'completed' ? 'Respons dipulihkan.' : statuses[recovered.status], recovered.status === 'failed');
+      return;
+    } catch { /* Network may return during the next check. */ }
+  }
+}
+
+async function respond({ regenerate, continueReply = false } = {}) {
   if (running || !models.length) return;
   const prompt = $('chatPrompt').value.trim();
   const oldDraft = draftKey();
   if (!regenerate && !prompt) return;
+  if (!regenerate && new TextEncoder().encode(prompt).byteLength > promptBytes) {
+    status('chatStatus', 'Pesan maksimal ' + (promptBytes / 1024) + ' KiB.', true);
+    return;
+  }
   const version = workspaceVersion;
   const requestId = crypto.randomUUID();
   const controller = new AbortController();
   const current = { controller, requestId };
   const prior = temporary ? transient.slice() : null;
   const selectedEdit = editing;
-  const context = temporary ? prior.filter((value, index) => value.role === 'assistant' ? value.status === 'completed'
-    : prior[index + 1]?.status === 'completed').slice(-80).map(({ role, content }) => ({ role, content })) : undefined;
-  const path = regenerate ? '/messages/' + regenerate.id + '/regenerate' : '/respond';
+  const userIndex = temporary && (regenerate || selectedEdit)
+    ? (regenerate ? prior.indexOf(regenerate) - 1 : prior.indexOf(selectedEdit)) : prior?.length;
+  const context = temporary ? prior.slice(0, Math.max(0, userIndex)).filter((value, index) =>
+    (value.role === 'assistant' ? value : prior[index + 1])?.status === 'completed')
+    .slice(-80).map(({ role, content }) => ({ role, content })) : undefined;
+  const path = regenerate && !temporary ? '/messages/' + regenerate.id + (continueReply ? '/continue' : '/regenerate') : '/respond';
   running = current;
   syncRunning(); status('chatStatus', 'Menunggu respons…');
   let reply, user, finalStatus, started = false, markdownTimer;
   try {
     if (!temporary && !thread) {
+      discardDraftEdit(oldDraft);
+      await draftWrites.get(oldDraft)?.catch(() => {});
+      if (running !== current || version !== workspaceVersion) return;
       const { thread: created } = await api('/threads', { method: 'POST', signal: controller.signal,
-        body: activeCollection ? { collectionId: activeCollection.id } : {} });
+        body: { draft: prompt, ...(activeCollection && { collectionId: activeCollection.id }) } });
       if (running !== current || version !== workspaceVersion) return;
       thread = created;
       showPermalink(thread.id);
       renderThread();
     }
-    const body = { requestId, modelId: $('chatModel').value, temporary, reasoning: $('chatReasoning').value || undefined,
-      content: regenerate ? undefined : prompt, threadId: temporary ? undefined : thread.id,
+    const body = { requestId, modelId: $('chatModel').value, temporary, reasoning: $('chatReasoning').value,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      content: regenerate ? (temporary ? prior[userIndex]?.content : undefined) : prompt,
+      ...(continueReply && temporary && { continuation: regenerate.content }), threadId: temporary ? undefined : thread.id,
       parentId: temporary ? undefined : selectedEdit ? selectedEdit.parent_id : activeLeaf || null, context,
-      ...(!temporary && { attachmentIds: files.map(file => file.id), collectionId: thread?.collection_id,
-        memory: memoryEnabled() }), ...(toolMode && { tool: toolMode }), ...(github && { github }) };
+      ...(!temporary && { attachmentIds: (files.length ? files : selectedEdit?.attachments || []).map(file => file.id), collectionId: thread?.collection_id,
+        memory: memoryEnabled() }), ...(searchWeb && { tool: 'web' }), ...(github && { github }) };
+    const encoder = new TextEncoder();
+    let serialized = JSON.stringify(body);
+    while (context?.length && encoder.encode(serialized).byteLength > requestBytes) {
+      context.splice(0, 2);
+      serialized = JSON.stringify(body);
+    }
     const response = await fetch('/api/chat' + path, {
       method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', cache: 'no-store',
-      body: JSON.stringify(body), signal: controller.signal,
+      body: serialized, signal: controller.signal,
     });
     if (!response.ok) {
       if ([401,403].includes(response.status)) lock('Sesi berakhir. Masuk kembali.');
@@ -786,34 +1040,39 @@ async function respond({ regenerate } = {}) {
       if (event.requestId !== requestId) continue;
       if (event.type === 'response.started') {
         started = true;
-        user = event.user || { id: requestId + '-user', role: 'user', content: prompt, status: 'completed' };
-        reply = { ...event.answer, id: event.answer?.id || requestId, role: 'assistant', content: '', status: 'streaming', sources: [] };
-        if (temporary) transient.push(user, reply);
+        user = event.user || { id: requestId + '-user', role: 'user', content: body.content, status: 'completed' };
+        reply = { ...event.answer, id: event.answer?.id || requestId, role: 'assistant', content: event.prefix || '',
+          status: 'streaming', sources: [], response_metadata: event.metadata };
+        if (temporary) transient.splice(userIndex, transient.length - userIndex, user, reply);
         else {
           if (event.user && !messages.some(value => value.id === user.id)) messages.push(user);
           messages.push(reply);
           activeLeaf = reply.id;
           thread.active_leaf_id = activeLeaf;
-          if (thread.title === 'Chat baru' && event.user) {
-            thread.title = [...event.user.content.trim().replace(/\s+/g, ' ')].slice(0, 80).join('');
+          thread.composer_model = body.modelId;
+          if (event.title || (thread.title === 'Chat baru' && event.user)) {
+            thread.title = event.title || [...event.user.content.trim().replace(/\s+/g, ' ')].slice(0, 80).join('');
             $('threadTitle').textContent = thread.title;
           }
         }
-        if (!temporary && !regenerate && !selectedEdit) clearDraft(oldDraft);
-        editing = null; $('chatPrompt').value = '';
-        files = []; github = ''; showAttachments(); sizePrompt(); renderMessages();
-      } else if (event.type === 'text.delta' && reply && typeof event.delta === 'string') {
-        reply.content += event.delta;
+        if (!temporary && !regenerate && !selectedEdit) clearDraft(draftKey());
+        $('chatPrompt').value = selectedEdit ? editDraft ?? '' : '';
+        editing = null; editDraft = undefined;
+        files = []; github = ''; searchWeb = false; showAttachments(); sizePrompt(); renderMessages(); scrollToBottom();
+      } else if (['text.delta', 'text.replace'].includes(event.type) && reply) {
+        const follow = nearBottom();
+        if (event.type === 'text.replace') reply.content = event.text;
+        else reply.content += event.delta;
         const row = $('messages').lastElementChild;
         if (row?.dataset.message === reply.id && !markdownTimer) markdownTimer = setTimeout(() => {
           markdownTimer = null;
           const body = row.querySelector('.message-body');
-          if (body.classList.contains('plain')) body.textContent = reply.content;
-          body.dataset.format = reply.content;
-          formatMessage(body, reply.content);
+          if (body.classList.contains('plain')) body.textContent = displayContent(reply.content);
+          body.dataset.format = displayContent(reply.content);
+          formatMessage(body, body.dataset.format);
+          if (follow && nearBottom()) scrollToBottom();
+          else syncScroll();
         }, 110);
-        const threadView = $('chatThread');
-        if (threadView.scrollHeight - threadView.scrollTop - threadView.clientHeight < 250) threadView.scrollTop = threadView.scrollHeight;
       } else if (event.type === 'reasoning.delta' && reply) {
         reply.reasoning_summary = (reply.reasoning_summary || '') + event.delta;
         const summary = $('messages').lastElementChild?.querySelector('.reasoning-summary p');
@@ -824,8 +1083,11 @@ async function respond({ regenerate } = {}) {
       } else if (event.type === 'attachments' && user) {
         user.attachments = event.attachments;
         renderMessages();
+      } else if (event.type === 'document' && reply) {
+        reply.attachments = [event.file];
+        renderMessages();
       } else if (event.type.startsWith('tool.')) {
-        const labels = { github: 'GitHub', web: 'Pencarian web' };
+        const labels = { github: 'GitHub', web: 'Pencarian web', document: 'Pembuatan dokumen' };
         const phases = { 'tool.started': 'Berjalan', 'tool.completed': 'Selesai', 'tool.failed': 'Gagal' };
         status('chatStatus', [labels[event.tool], phases[event.type]].filter(Boolean).join(' · '), event.type === 'tool.failed');
       } else if (event.type === 'response.retrying') {
@@ -833,6 +1095,7 @@ async function respond({ regenerate } = {}) {
       } else if (event.status) {
         finalStatus = event.status;
         if (reply && event.usage) reply.usage = event.usage;
+        if (reply && event.metadata) reply.response_metadata = event.metadata;
         if (!event.saved) status('chatStatus', 'Respons tampil, tetapi penyimpanan belum berhasil.', true);
         else if (event.reason === 'timeout') status('chatStatus', 'Waktu tunggu habis. Coba lagi.', true);
         else if (event.providerError) {
@@ -843,6 +1106,7 @@ async function respond({ regenerate } = {}) {
         } else status('chatStatus', statuses[finalStatus] || 'Respons selesai.');
       }
     }
+    if (!finalStatus) status('chatStatus', 'Koneksi terputus. Memeriksa respons tersimpan…', true);
   } catch (error) {
     if (running !== current || version !== workspaceVersion) return;
     if (controller.signal.aborted) status('chatStatus', 'Respons dihentikan.');
@@ -850,23 +1114,66 @@ async function respond({ regenerate } = {}) {
   } finally {
     if (running === current && version === workspaceVersion) {
       if (reply) reply.status = finalStatus || (controller.signal.aborted ? 'stopped' : reply.content ? 'partial' : 'failed');
-      if (!started && !regenerate) $('chatPrompt').value = prompt;
+      if (!started && !regenerate) {
+        $('chatPrompt').value = prompt;
+        queueDraft();
+      }
       running = null;
       sizePrompt(); syncRunning(); renderMessages();
       if (!temporary && started) loadHistory();
+      if (!temporary && reply && !finalStatus && !controller.signal.aborted) recoverResponse(thread.id, reply.id, version);
       $('chatPrompt').focus();
     }
     clearTimeout(markdownTimer);
   }
 }
 $('chatForm').addEventListener('submit', event => { event.preventDefault(); respond(); });
-$('chatPrompt').addEventListener('input', () => { sizePrompt(); syncRunning(); queueDraft(); });
+$('chatPrompt').addEventListener('input', () => { sizePrompt(); syncRunning(); showCommands(); if (!editing) queueDraft(); });
 $('chatPrompt').addEventListener('keydown', event => {
+  if (event.key === 'ArrowDown' && !$('slashCommands').hidden) {
+    event.preventDefault();
+    $('slashCommands').querySelector('button')?.focus();
+    return;
+  }
+  if (event.key === 'Escape') $('slashCommands').hidden = true;
   if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
   if ($('sendMessage').disabled || running) return;
   event.preventDefault();
   $('chatForm').requestSubmit();
 });
+
+function showCommands() {
+  const menu = $('slashCommands');
+  const prefix = /^\/([a-z0-9-]*)$/i.exec($('chatPrompt').value)?.[1]?.toLowerCase();
+  menu.replaceChildren();
+  if (prefix !== undefined && !running) {
+    const options = [...Object.entries(commands), ...skills.map(skill => [skill.resource_key, 'Skill tersimpan'])];
+    for (const [name, label] of options.filter(([name]) => name.startsWith(prefix)).slice(0, 10)) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'quiet';
+      button.textContent = '/' + name + ' · ' + label;
+      button.onclick = () => {
+        $('chatPrompt').value = '/' + name + ' ';
+        $('chatPrompt').focus();
+        showCommands(); sizePrompt(); syncRunning(); queueDraft();
+      };
+      menu.append(button);
+    }
+  }
+  menu.hidden = !menu.childElementCount;
+}
+$('slashCommands').addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    $('slashCommands').hidden = true;
+    $('chatPrompt').focus();
+  }
+});
+
+async function refreshSkills() {
+  const version = sessionVersion;
+  const { items } = await api('/workspace?kind=skill');
+  if (signedIn && version === sessionVersion) skills = items;
+}
 
 let workspaceRequest, uploadRequest;
 function memoryEnabled() { return preferences.memory_enabled === true; }
@@ -931,7 +1238,6 @@ async function addFiles(values) {
   }
 }
 async function openWorkspace(kind, initial) {
-  $('toolsMenu').open = false;
   if ($('preferencesDialog').open) $('preferencesDialog').close();
   const dialog = $('workspaceDialog');
   const panel = kind === 'artifact' && !compact.matches;
@@ -954,12 +1260,11 @@ async function openWorkspace(kind, initial) {
     await workspaceView({ api, signal: controller.signal, models, temporary, github, prompt: $('chatPrompt').value,
       collection: activeCollection || (thread?.collection_id ? { id: thread.collection_id } : null), attach,
       memory: memoryEnabled(), setMemory: async enabled => {
-        const { preferences: saved } = await api('/preferences', { method: 'PATCH', body: {
-          customInstruction: preferences.custom_instruction || '', defaultModel: preferences.default_model || null, memoryEnabled: enabled,
-        } });
-        preferences = saved;
+        const { preferences: saved } = await savePreferences({ memoryEnabled: enabled });
+        preferences.memory_enabled = saved.memory_enabled;
       },
       insert(value) { $('chatPrompt').value = value; sizePrompt(); syncRunning(); queueDraft(); },
+      refreshSkills,
       openCollection: chooseCollection, move: id => changeThread({ collectionId: id }),
       setGitHub(value) { github = value; showAttachments(); },
       notice: (message, error) => status('workspaceStatus', message, error),
@@ -991,11 +1296,10 @@ $('chatPrompt').addEventListener('paste', event => {
   const images = [...event.clipboardData.files].filter(file => file.type.startsWith('image/'));
   if (images.length) { event.preventDefault(); addFiles(images); }
 });
-for (const button of document.querySelectorAll('[data-tool]')) button.onclick = () => {
-  toolMode = toolMode === button.dataset.tool ? '' : button.dataset.tool;
-  for (const entry of document.querySelectorAll('[data-tool]')) entry.setAttribute('aria-pressed', String(toolMode === entry.dataset.tool));
-  $('toolsMenu').querySelector('summary').textContent = toolMode === 'research' ? 'Riset' : toolMode === 'web' ? 'Cari di web' : 'Alat';
-  $('toolsMenu').open = false;
+$('searchWeb').onclick = () => {
+  if ($('searchWeb').disabled) return;
+  searchWeb = !searchWeb;
+  syncRunning();
 };
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 if (SpeechRecognition) {
@@ -1020,6 +1324,9 @@ if (SpeechRecognition) {
 $('openPreferences').addEventListener('click', () => {
   $('instructions').value = preferences.custom_instruction || '';
   $('defaultModel').value = preferences.default_model || '';
+  $('responseDetail').value = preferences.response_detail || 'balanced';
+  $('webMode').value = preferences.web_mode === 'disabled' ? 'disabled' : 'auto';
+  $('timeZone').value = preferences.time_zone || '';
   status('preferencesStatus');
   $('preferencesDialog').showModal();
   openSettings('provider');
@@ -1129,11 +1436,14 @@ async function loadUsage(version) {
 $('preferencesForm').addEventListener('submit', async event => {
   event.preventDefault();
   try {
-    const result = await api('/preferences', { method: 'PATCH', body: {
+    const result = await savePreferences({
       customInstruction: $('instructions').value, defaultModel: $('defaultModel').value || null,
-    } });
+      responseDetail: $('responseDetail').value, webMode: $('webMode').value, timeZone: $('timeZone').value.trim() || null,
+    });
     if (!signedIn) return;
     preferences = result.preferences;
+    if (preferences.web_mode === 'disabled') searchWeb = false;
+    if (!running) renderThread();
     $('preferencesDialog').close();
     status('chatStatus', 'Pengaturan disimpan.');
   } catch (error) { if (signedIn) status('preferencesStatus', error.message, true); }
@@ -1304,6 +1614,7 @@ async function unlock() {
   syncRunning();
   renderThread();
   const history = loadHistory();
+  refreshSkills().catch(() => {});
   try {
     const prefs = await api('/preferences');
     if (session !== sessionVersion) return;

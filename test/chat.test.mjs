@@ -16,14 +16,16 @@ const env = { SUPABASE_URL: 'https://solver-test.supabase.co', SUPABASE_SECRET_K
   OWNER_AUTH_EMAIL: 'owner@example.test', OWNER_AUTH_PASSWORD: 'internal-password-fixture-with-32-plus-characters',
   OWNER_LOGIN_PASSWORD: ownerPassword };
 
-function makeRequest(path, { access, method = 'GET', body, source = origin } = {}) {
+function makeRequest(path, { access, method = 'GET', body, source = origin, peer } = {}) {
   const headers = new Headers({ origin: source });
   if (access) headers.set('cookie', '__Host-solver-session=' + access);
+  if (peer) headers.set('x-vercel-forwarded-for', peer);
   return new Request(origin + '/api/chat' + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
 }
 
 function harness({ provider, changes, onDatabase, authUser = owner } = {}) {
-  let live = false, attempts = 0;
+  let live = false;
+  const attempts = new Map();
   const calls = [];
   const handler = createChat({ env: { ...env, ...changes }, provider, fetchImpl: async (url, init) => {
     const path = url.pathname;
@@ -44,8 +46,10 @@ function harness({ provider, changes, onDatabase, authUser = owner } = {}) {
     if (path === '/auth/v1/logout') return new Response(null, { status: 204 });
     if (path === '/rest/v1/rpc/chat_owner_login_allowed') {
       assert.equal(init.headers.get('apikey'), env.SUPABASE_SECRET_KEY);
-      assert.deepEqual(JSON.parse(init.body), {});
-      return Response.json(++attempts <= 5);
+      const { p_source: source } = JSON.parse(init.body);
+      assert.match(source, /^[a-f0-9]{64}$/);
+      attempts.set(source, (attempts.get(source) || 0) + 1);
+      return Response.json(attempts.get(source) <= 5);
     }
     if (path === '/rest/v1/rpc/chat_session_action') {
       assert.equal(init.headers.get('apikey'), env.SUPABASE_SECRET_KEY);
@@ -60,7 +64,7 @@ function harness({ provider, changes, onDatabase, authUser = owner } = {}) {
     assert.equal(init.headers.get('apikey'), env.SUPABASE_PUBLISHABLE_KEY);
     return onDatabase ? onDatabase(url, init) : Response.json([]);
   } });
-  const login = (password = ownerPassword) => handler(makeRequest('/login', { method: 'POST', body: { password } }));
+  const login = (password = ownerPassword, peer) => handler(makeRequest('/login', { method: 'POST', body: { password }, peer }));
   return { handler, login, calls };
 }
 
@@ -86,6 +90,20 @@ test('creating a chat accepts an empty request stream and rejects malformed JSON
     assert.equal((await response.json()).error.message, 'Format data tidak valid.');
   }
   assert.equal(h.calls.filter(path => path === '/rest/v1/chat_threads').length, 3);
+});
+
+test('creating a conversation with a first draft uses one atomic operation', async () => {
+  const thread = { id: requestId, title: 'Chat baru' };
+  const h = harness({ onDatabase(url, init) {
+    assert.equal(url.pathname, '/rest/v1/rpc/chat_create_thread');
+    assert.deepEqual(JSON.parse(init.body), { p_collection: null, p_draft: 'Draf pesan' });
+    return Response.json(thread);
+  } });
+  await h.login();
+  const response = await h.handler(makeRequest('/threads', { access: token, method: 'POST', body: { draft: 'Draf pesan' } }));
+  assert.equal(response.status, 201);
+  assert.deepEqual(await response.json(), { thread });
+  assert(!h.calls.includes('/rest/v1/chat_threads'));
 });
 
 test('all private chat surfaces deny anonymous and authenticated non-owner requests before data or inference', async () => {
@@ -143,6 +161,16 @@ test('password-only login limits repeated attempts before contacting Supabase Au
   assert.equal(limited.status, 429);
   assert.equal(limited.headers.get('retry-after'), '3600');
   assert(!h.calls.some(path => path.startsWith('/auth/')));
+});
+
+test('a Vercel network limit leaves a separate network able to sign in', async () => {
+  const h = harness({ changes: { VERCEL: '1' } });
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    assert.equal((await h.login('wrong-password', '2001:db8:1::' + attempt)).status, 401);
+  }
+  assert.equal((await h.login(ownerPassword, '2001:db8:1:0:aaaa::1')).status, 429);
+  assert(!h.calls.some(path => path.startsWith('/auth/')));
+  assert.equal((await h.login(ownerPassword, '2001:db8:2::1')).status, 200);
 });
 
 test('owner cookie is private, session fails closed, mutation Origin is checked and logout revokes replay', async () => {
@@ -254,7 +282,7 @@ test('temporary inference streams incrementally without storing messages, even a
   };
   const h = harness({ provider, onDatabase: url => {
     assert.equal(url.pathname, '/rest/v1/chat_preferences');
-    return Response.json([{ custom_instruction: 'Ringkas' }]);
+    return Response.json([{ custom_instruction: 'Ringkas', web_mode: 'disabled' }]);
   } });
   await h.login();
   const res = await h.handler(makeRequest('/respond', { access: token, method: 'POST', body: {
@@ -266,7 +294,8 @@ test('temporary inference streams incrementally without storing messages, even a
   }
   for (let i = 0; i < 10 && aborted === undefined; i++) await new Promise(setImmediate);
   assert.equal(aborted, true);
-  assert.equal(used.instructions, 'Ringkas');
+  assert.match(used.instructions, /Tanggal saat ini \d{4}-\d{2}-\d{2} \(UTC\)/);
+  assert.match(used.instructions, /\n\nRingkas$/);
   assert.deepEqual(used.messages, [{ role: 'user', content: 'Pertanyaan' }]);
   assert(!h.calls.some(path => /chat_(start|save|messages|threads)/.test(path)));
 });
@@ -289,6 +318,7 @@ test('persistent stream records a completed branch and excludes previously stopp
       yield { type: 'response.completed' };
     },
   }, onDatabase: (url, init) => {
+    if (url.pathname.endsWith('chat_preferences')) return Response.json([{ web_mode: 'disabled' }]);
     if (url.pathname.endsWith('chat_messages')) return Response.json(previous.filter(message => url.searchParams.get('id') === 'eq.' + message.id));
     if (url.pathname.endsWith('chat_branch')) return Response.json(previous);
     if (url.pathname.endsWith('chat_start_response')) {
@@ -313,4 +343,176 @@ test('persistent stream records a completed branch and excludes previously stopp
   assert.equal(saved.at(-1).p_status, 'completed');
   assert.equal(saved.at(-1).p_content, 'ab');
   assert.deepEqual(completedContext(previous, other).map(value => value.content), ['Pertama','Lengkap']);
+});
+
+test('saved reasoning reaches the provider, while a continuation keeps the original text and records reported metadata', async () => {
+  const question = { id: '50000000-0000-4000-9000-000000000011', role: 'user', content: 'Laporan hari ini', parent_id: null };
+  const answer = { id: other, role: 'assistant', status: 'partial', parent_id: question.id, content: 'Awal. ' };
+  const saves = [];
+  const h = harness({ provider: {
+    models: () => [{ id: 'fixture-model', reasoning: ['low', 'high'], defaultReasoning: 'low' }],
+    async *stream(input) {
+      assert.equal(input.reasoning, 'high');
+      assert.equal(input.webSearch, false);
+      assert.match(input.instructions, /Asia\/Jakarta/);
+      assert.match(input.instructions, /Jelaskan alasan/);
+      assert.equal(input.messages[1].content, answer.content);
+      yield { type: 'text.delta', delta: 'Lanjutan.' };
+      yield { type: 'response.completed', metadata: { providerModel: 'actual-model', providerReasoning: 'high' } };
+    },
+  }, onDatabase: (url, init) => {
+    if (url.pathname.endsWith('chat_preferences')) {
+      return Response.json([{ default_reasoning: { 'fixture-model': 'high' }, response_detail: 'detailed', web_mode: 'disabled' }]);
+    }
+    if (url.pathname.endsWith('chat_messages')) return Response.json([question, answer]
+      .filter(message => url.searchParams.get('id') === 'eq.' + message.id));
+    if (url.pathname.endsWith('chat_start_response')) {
+      const submitted = JSON.parse(init.body);
+      assert.equal(submitted.p_parent, question.id);
+      assert.equal(submitted.p_options.requestedReasoning, 'high');
+      assert.equal(submitted.p_reuse, true);
+      return Response.json({ answer: { id: requestId, thread_id: owner }, user: question });
+    }
+    if (url.pathname.endsWith('chat_save_response')) {
+      saves.push(JSON.parse(init.body)); return Response.json(true);
+    }
+    return Response.json([]);
+  } });
+  await h.login();
+  const response = await h.handler(makeRequest('/messages/' + other + '/continue', { access: token, method: 'POST', body: {
+    requestId, modelId: 'fixture-model', threadId: owner, timeZone: 'Asia/Jakarta',
+  } }));
+  const events = (await Array.fromAsync(readSseData(response.body))).map(JSON.parse);
+  assert.equal(events[0].prefix, answer.content);
+  assert.equal(events.at(-1).metadata.providerReasoning, 'high');
+  assert.equal(events.at(-1).metadata.providerModel, 'actual-model');
+  assert.equal(saves.at(-1).p_content, 'Awal. Lanjutan.');
+  assert.equal(saves.at(-1).p_status, 'completed');
+});
+
+test('a new chat gives the provider automatic web search in the same response request', async () => {
+  const calls = [];
+  const h = harness({ provider: {
+    models: () => [{ id: 'fixture-model' }],
+    async *stream(input) {
+      calls.push(input);
+      yield { type: 'text.delta', delta: 'Halo!' };
+      yield { type: 'response.completed' };
+    },
+  } });
+  await h.login();
+  const response = await h.handler(makeRequest('/respond', { access: token, method: 'POST', body: {
+    requestId, modelId: 'fixture-model', temporary: true, content: 'Halo',
+  } }));
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].webSearch, 'auto');
+});
+
+test('automatic or explicit web lookup uses the current message and returns sources to a private answer', async () => {
+  const question = { id: requestId, role: 'user', content: 'Private chat question', parent_id: null };
+  const answer = { id: other, role: 'assistant', status: 'completed', parent_id: question.id, content: 'Private chat answer' };
+  const calls = [];
+  const h = harness({ provider: {
+    models: () => [{ id: 'fixture-model' }],
+    async *stream(input) {
+      calls.push(input);
+      if (input.webSearch) {
+        yield { type: 'tool.started', tool: 'web' };
+        yield { type: 'source', source: { title: 'Sumber publik', url: 'https://example.org/data' } };
+      }
+      yield { type: 'text.delta', delta: input.webSearch ? 'Temuan publik' : 'Jawaban lengkap' };
+      yield { type: 'response.completed', usage: { totalTokens: 5 } };
+    },
+  }, onDatabase(url) {
+    if (url.pathname.endsWith('/chat_preferences')) return Response.json([{ web_mode: 'always', custom_instruction: 'Private instructions' }]);
+    if (url.pathname.endsWith('/chat_messages')) return Response.json([answer]);
+    if (url.pathname.endsWith('/chat_branch')) return Response.json([question, answer]);
+    if (url.pathname.endsWith('/chat_start_response')) return Response.json({ answer: { id: requestId, thread_id: owner } });
+    if (url.pathname.endsWith('/chat_save_response')) return Response.json(true);
+    if (url.pathname.endsWith('/chat_resources')) {
+      if (url.searchParams.get('kind') === 'eq.memory') return Response.json([{ name: 'Private memory', content: 'Private note' }]);
+      const id = url.searchParams.get('id').slice(3);
+      if (id === owner) return Response.json([{ id, kind: 'project', name: 'Private project', content: 'Private project instructions' }]);
+      return Response.json([{ id, kind: 'file', name: 'Private file', format: 'text/plain', content: 'Private file contents' }]);
+    }
+    assert.fail('Unexpected access to saved context ' + url.pathname);
+  } });
+  await h.login();
+  const send = async values => {
+    const response = await h.handler(makeRequest('/respond', { access: token, method: 'POST', body: {
+      requestId, modelId: 'fixture-model', threadId: owner, parentId: other, content: 'Cari data hari ini', ...values,
+    } }));
+    assert.equal(response.status, 200);
+    return (await Array.fromAsync(readSseData(response.body))).map(JSON.parse);
+  };
+  const automatic = await send({});
+  const explicit = await send({ tool: 'web', memory: true, collectionId: owner, attachmentIds: [other] });
+  assert.deepEqual(calls.map(call => call.webSearch), ['auto', false, 'required', false]);
+  for (const call of [calls[0], calls[2]]) {
+    assert.deepEqual(call.messages, [{ role: 'user', content: 'Cari data hari ini' }]);
+    assert.doesNotMatch(call.instructions, /Private/);
+  }
+  assert.match(calls[3].messages.at(-1).content, /Private file contents/);
+  assert.match(calls[3].messages.at(-1).content, /Private memory/);
+  assert.match(calls[3].messages.at(-1).content, /Temuan publik/);
+  assert.match(calls[3].instructions, /Private project instructions/);
+  for (const events of [automatic, explicit]) {
+    assert.equal(events.find(event => event.type === 'source').source.url, 'https://example.org/data');
+    assert.equal(events.at(-1).status, 'completed');
+    assert.equal(events.at(-1).usage.totalTokens, 10);
+  }
+});
+
+test('a follow-up can use a generated file from its own branch alongside a new upload', async () => {
+  const outputId = '50000000-0000-4000-9000-000000000071';
+  const inputId = '50000000-0000-4000-9000-000000000072';
+  const question = { id: requestId, role: 'user', content: '/excel Contoh', parent_id: null };
+  const answer = { id: other, role: 'assistant', status: 'completed', parent_id: question.id, content: 'Selesai.',
+    attachments: [{ id: outputId }] };
+  let providerInput;
+  const h = harness({ provider: {
+    models: () => [{ id: 'fixture-model' }],
+    async *stream(input) {
+      providerInput = input;
+      yield { type: 'text.delta', delta: 'Diperbarui' };
+      yield { type: 'response.completed' };
+    },
+  }, onDatabase(url) {
+    if (url.pathname.endsWith('/chat_messages')) return Response.json([answer]);
+    if (url.pathname.endsWith('/chat_branch')) return Response.json([question, answer]);
+    if (url.pathname.endsWith('/chat_start_response')) return Response.json({ answer: { id: requestId, thread_id: owner } });
+    if (url.pathname.endsWith('/chat_save_response')) return Response.json(true);
+    if (url.pathname.endsWith('/chat_resources')) {
+      const id = url.searchParams.get('id').slice(3);
+      return Response.json([{ id, kind: 'file', name: id === outputId ? 'Laporan.xlsx' : 'Catatan.txt', format: 'text/plain',
+        content: id === outputId ? 'Angka laporan 83' : 'Catatan baru 9' }]);
+    }
+    return Response.json([]);
+  } });
+  await h.login();
+  const response = await h.handler(makeRequest('/respond', { access: token, method: 'POST', body: {
+    requestId, modelId: 'fixture-model', threadId: owner, parentId: other, attachmentIds: [inputId], content: 'Bandingkan kedua file',
+  } }));
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.match(providerInput.messages.at(-1).content, /Angka laporan 83/);
+  assert.match(providerInput.messages.at(-1).content, /Catatan baru 9/);
+  assert.equal(providerInput.webSearch, false);
+});
+
+test('bulk conversation actions require explicit scope and target only owner rows', async () => {
+  const actions = [];
+  const h = harness({ onDatabase(url, init) {
+    assert.equal(url.searchParams.get('user_id'), 'eq.' + owner);
+    actions.push([init.method, url.searchParams.get('archived_at')]);
+    return new Response(null, { status: 204 });
+  } });
+  await h.login();
+  for (const method of ['PATCH', 'DELETE']) {
+    assert.equal((await h.handler(makeRequest('/threads', { access: token, method, body: {} }))).status, 400);
+    assert.equal((await h.handler(makeRequest('/threads', { access: token, method, body: { scope: 'all', archived: true } }))).status, 204);
+  }
+  assert.deepEqual(actions, [['PATCH', 'is.null'], ['DELETE', null]]);
 });
